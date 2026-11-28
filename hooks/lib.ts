@@ -359,6 +359,24 @@ export const isTester = (a: Pick<FlowAgent, 'tasks'>) => a.tasks.length > 0 && a
 /** Le vérificateur (lot 2) : un agent du type revo-flow:verifier. */
 export const isVerifier = (a: Pick<FlowAgent, 'subagentType'>) => a.subagentType === VERIFIER_TYPE
 
+/** Au plus autant de fichiers (ou motifs) déclarés pour un plan léger. */
+const LEGER_FICHIERS = 2
+
+/**
+ * Le mode léger : un seul agent hors vérificateur, qui déclare 1 ou 2 fichiers (un motif compte pour un), et aucun critère.
+ * La porte suffit alors : pas de revue d'architecture exigée, le vérificateur devient facultatif. Aucun fichier déclaré : pas léger.
+ */
+export function estLeger(plan: Pick<PlanInput, 'agents' | 'criteres'>): boolean {
+  if (plan.criteres?.length) return false
+  const travail = plan.agents.filter(a => !isVerifier(a))
+  if (travail.length !== 1) return false
+  const n = travail[0]!.files?.length ?? 0
+  return n >= 1 && n <= LEGER_FICHIERS
+}
+
+/** La ligne du mode léger : réponse de l'outil plan, dialogue de validation. */
+export const LEGER_LIGNE = 'Mode léger : la porte suffit, pas de vérificateur à lancer ni de revue d’architecture.'
+
 /** Coût estimé d'un testeur et d'un vérificateur, en dollars (docs/rd-v2/conception.md §12, estimation). */
 export const TESTER_USD = [0.3, 0.8] as const
 export const VERIFIER_USD = [0.2, 0.5] as const
@@ -554,10 +572,14 @@ export const allFinished = (flow: Flow) =>
  * vérifie lui-même comme en v1.5, et rien n'y parle de la porte, des critères ni de l'outil verif. Avec des agents installés
  * (catalogue non vide), l'étape « Équipe » propose leur type ; sans eux, le texte est celui d'avant.
  */
-export function leadBrief(withCache: boolean, withVerif = true, withCrap = true, withAgents = false, withArchi = false): string {
+export function leadBrief(withCache: boolean, withVerif = true, withCrap = true, withAgents = false, withArchi = false, withLeger = false): string {
   const cache = (s: string) => (withCache ? s : '')
+  const leger = withVerif && withLeger
   const archi = withVerif && withArchi
-    ? ` Revue d’architecture obligatoire : à la fin de chaque flow, même sans critères, lance un vérificateur (type ${VERIFIER_TYPE}) quand les autres agents ont fini ; il juge l’étape ARCHI (le code de la branche respecte l’architecture du projet : fichiers au bon endroit, conventions, rien de redéfini qui existe déjà) et la porte attend son verdict avant de te laisser conclure. Prévois-le dans le plan.`
+    ? ` Revue d’architecture obligatoire${leger ? ' hors mode léger' : ''} : à la fin de chaque flow, même sans critères, lance un vérificateur (type ${VERIFIER_TYPE}) quand les autres agents ont fini ; il juge l’étape ARCHI (le code de la branche respecte l’architecture du projet : fichiers au bon endroit, conventions, rien de redéfini qui existe déjà) et la porte attend son verdict avant de te laisser conclure. Prévois-le dans le plan.`
+    : ''
+  const legerTexte = leger
+    ? ' Petite demande (un seul agent, 1 à 2 fichiers déclarés, sans critère) : revo-flow passe en mode léger, la porte suffit, pas de vérificateur ni de revue d’architecture.'
     : ''
   const agents = (s: string) => (withAgents ? s : '')
   const verif = (s: string) => (withVerif ? s : '')
@@ -567,7 +589,7 @@ export function leadBrief(withCache: boolean, withVerif = true, withCrap = true,
   return `# revo-flow — tu es l'orchestrateur de cette demande
 1. Plan : ${cache(`commence par le cache revo-flow ci-dessous s'il y en a un, une carte, pas la vérité : vérifie dans le code ce que tu affirmes ou changes. S'il connaît la feature, ne lis que les fichiers à modifier et ceux modifiés depuis l'apprentissage. Puis `)}lis toi-même la demande et les specs utiles, seulement le nécessaire, sans rien modifier. Pas de sous-agent avant le plan, sauf un éclaireur Explore (lecture seule, haiku ou sonnet) quand la lecture est large : revo-flow demande l'accord de l'utilisateur. Si un point de la demande change le plan et que ni elle ni le code ne le tranchent, pose 1 à 3 questions à l'utilisateur (AskUserQuestion) avant le plan, sinon prends le défaut raisonnable et dis-le.
 2. Équipe : appelle UNE fois l'outil ${PLAN_TOOL} : titre, résumé, et 1 à 6 sous-agents, pas plus que le travail ne le demande. Pour chacun : nom court et unique, rôle, type (general-purpose par défaut, Explore pour de la lecture seule${agents(`, ou le type d'un agent installé du catalogue ci-dessous quand son rôle correspond à ses tâches (code, doc, test, revue) : revo-flow lui laisse alors le modèle et l'effort de sa définition, donne quand même modele et effort pour l'estimation`)}), modèle le plus fiable pour SES tâches (haiku : mécanique et localisé ; sonnet : la plupart des features et correctifs ; opus : transverse, ambigu, délicat, sécurité), effort (low à xhigh), et 2 à 10 tâches courtes à l'infinitif avec leur type. Découpe pour qu'ils avancent en parallèle sans modifier les mêmes fichiers : fichiers (chemins ou motifs relatifs à la racine qu'il modifiera, 20 au plus) et apres (agents à attendre) ; deux agents ne déclarent le même fichier que s'ils sont ordonnés par apres.${verif(`
-   Vérification : donne des critères d'acceptation (criteres, 1 à 8, chacun vérifiable par une commande ou un test) quand la demande s'y prête. Un critère que le vérificateur ne peut pas rejouer (banc externe, recette manuelle, service absent) finira « non vérifiable » : qu'une commande, un test nommé ou la preuve web ou mobile le tranche. Avec des critères, à toi de juger s'il faut un testeur (un agent dont toutes les tâches sont de type test, au moins du niveau des implémenteurs : il écrit les tests à partir des critères et des interfaces, revo-flow les gèle à sa fin) et un vérificateur (type ${VERIFIER_TYPE}, sonnet medium, lecture seule : il juge chaque critère avec une preuve exécutée, après les autres ; lance-le avec l’outil Agent comme les autres, même en arrière-plan : sa preuve à l'exécution, web ou mobile, se suit en direct dans le panneau et sur l'appareil ; ne juge jamais les critères toi-même à sa place).${archi} Un gros flow (beaucoup de fichiers, plusieurs agents) mérite aussi une revue (/code-review) avant de conclure.`)}
+   Vérification : donne des critères d'acceptation (criteres, 1 à 8, chacun vérifiable par une commande ou un test) quand la demande s'y prête. Un critère que le vérificateur ne peut pas rejouer (banc externe, recette manuelle, service absent) finira « non vérifiable » : qu'une commande, un test nommé ou la preuve web ou mobile le tranche. Avec des critères, à toi de juger s'il faut un testeur (un agent dont toutes les tâches sont de type test, au moins du niveau des implémenteurs : il écrit les tests à partir des critères et des interfaces, revo-flow les gèle à sa fin) et un vérificateur (type ${VERIFIER_TYPE}, sonnet medium, lecture seule : il juge chaque critère avec une preuve exécutée, après les autres ; lance-le avec l’outil Agent comme les autres, même en arrière-plan : sa preuve à l'exécution, web ou mobile, se suit en direct dans le panneau et sur l'appareil ; ne juge jamais les critères toi-même à sa place).${archi}${legerTexte} Un gros flow (beaucoup de fichiers, plusieurs agents) mérite aussi une revue (/code-review) avant de conclure.`)}
 3. Exécution : lance chaque agent avec l'outil Agent (description = son nom exact), dans un même message quand ils sont indépendants ; prompt = sa mission et le contexte utile (fichiers, conventions, contraintes, ce que font les autres). revo-flow ajoute lui-même son modèle, son effort, sa liste de tâches${cache(` et l'extrait de fiche du cache qui le concerne : ajoute seulement ce qui manque (pièges transverses, décisions)`)} ; ne les recopie pas.
 ${end}${cache(`. Puis, pour chaque feature touchée, ${CACHE_TOOL} action « apprendre » (feature, titre, alias, resume, flux, entrees, fichiers et rôles, pièges, corrections de ce que le cache disait de faux) ; pour une fiche seulement périmée et toujours juste, action « rafraichir » (feature, fichiers relus)`)}. Conclus par une synthèse courte.
 Ne fais pas toi-même les tâches confiées aux sous-agents. Pas de commit, de push ni de MR sans que l'utilisateur le demande : à la fin d'un flow vérifié, revo-flow lui propose lui-même la PR, ne la propose pas toi-même.`
@@ -577,7 +599,13 @@ Ne fais pas toi-même les tâches confiées aux sous-agents. Pas de commit, de p
 export const LEAD_BRIEF = leadBrief(true)
 
 /** La réponse de l'outil plan : ce que l'orchestrateur doit lancer maintenant, et ce qui suit quand le plan est ordonné (apres). */
-export function dispatchText(plan: PlanInput): string {
+export function dispatchText(plan: PlanInput, leger = false): string {
+  const texte = dispatchLines(plan)
+  return leger ? [texte, LEGER_LIGNE].join('\n') : texte
+}
+
+/** Les lignes de dispatchText : qui lancer maintenant, et qui ensuite. */
+function dispatchLines(plan: PlanInput): string {
   // Le modèle vient d'écrire le plan : les noms suffisent, ses tâches ne lui sont pas répétées.
   const names = plan.agents.map(a => `« ${a.name} » (${a.subagentType}, ${MODELS[a.model].label})`).join(', ')
   const head = `revo-flow : plan « ${plan.title} » enregistré, ${plan.agents.length} sous-agent${plan.agents.length > 1 ? 's' : ''} : ${names}.`
@@ -646,7 +674,7 @@ export function flowRecap(flow: Flow, cache?: string | false, withVerif = true):
  * pas general-purpose (un agent installé, Explore) ; puis les critères
  * d'acceptation, le coût estimé du testeur et du vérificateur s'il y en a, et la ligne du budget (v3.6) quand elle est donnée.
  */
-export function planQuestion(plan: PlanInput, budget?: string): string {
+export function planQuestion(plan: PlanInput, budget?: string, leger = false): string {
   const rows = plan.agents.map(a => `• ${a.name} — ${MODELS[a.model].label}, effort ${a.effort}, ${a.tasks.length} tâche${a.tasks.length > 1 ? 's' : ''}${agentMark(a)}${a.after?.length ? `, après ${joinNames(afterNames(plan.agents, a))}` : ''}`)
   const criteres = plan.criteres?.length ? [`Critères d'acceptation (${plan.criteres.length}) :`, ...plan.criteres.map(c => `  ${c.id} ${c.texte}`)] : []
   const cost = verifCost(plan)
@@ -656,6 +684,7 @@ export function planQuestion(plan: PlanInput, budget?: string): string {
     ...criteres,
     ...(cost ? [`Coût estimé : ${cost}`] : []),
     ...(budget ? [budget] : []),
+    ...(leger ? [LEGER_LIGNE] : []),
     'Lancer ce plan ?',
   ].join('\n')
 }
@@ -1040,6 +1069,8 @@ export type JournalEntry = {
   papercuts?: number
   /** Les échecs d'outils des sous-agents, additionnés (v3.7) ; absent avec l'option papercuts à off. */
   echecsOutils?: number
+  /** Le flow est passé en mode léger : porte seule, sans revue d'architecture. */
+  leger?: true
 }
 
 /** Au plus autant de flows gardés dans le journal. */

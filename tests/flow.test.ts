@@ -2353,6 +2353,68 @@ test('revue d’architecture désactivée (option architecture) : la porte verte
   expect((await stop($)).block).toBeUndefined()
 })
 
+// ── Le mode léger ────────────────────────────────────────────────────────
+
+/** Un plan léger : un seul agent, qui déclare le fichier qu'il modifie, sans critère. */
+const PLAN_LEGER = {
+  titre: 'Libellé du panier',
+  resume: 'Corrige le libellé du bouton du panier.',
+  agents: [{ nom: 'Front panier', modele: 'sonnet', effort: 'low', fichiers: ['components/Basket.vue'], taches: [{ titre: 'Corriger le libellé', type: 'codage' }] }],
+}
+
+/** /revo-flow, commandes confirmées, le plan léger validé et son agent lancé, qui modifie Basket.vue ; la porte sera verte. Rend la réponse de l'outil plan. */
+async function lancerLeger($: Engine, w: ReturnType<typeof world>) {
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  seedVerif(w, WINDOWS)
+  w.ctl.answer = 'Utiliser'
+  await launch($, w)
+  w.ctl.answer = 'Lancer'
+  const reponse = JSON.stringify(await $.tool.call({ tool: 'mcp__revo-flow__plan', ...PLAN_LEGER } as never))
+  const front = (await spawn($, 'Front panier')).agentId!
+  await $.tool.call({ tool: 'Edit', file_path: FILE, agentId: front, tool_use_id: 'l1' } as never)
+  w.verifRun.tsc = GREEN
+  await endTurn($, w, front, 'completed')
+  return reponse
+}
+
+test('mode léger de bout en bout : un seul agent, 1 fichier, sans critère → la porte verte conclut sans verdict ARCHI', async ($, on) => {
+  const w = world(on)
+  const reponse = await lancerLeger($, w)
+  // La validation du plan et la réponse de l'outil plan annoncent le mode léger.
+  expect(w.asked.some(q => q.includes('Mode léger : la porte suffit'))).toBe(true)
+  expect(reponse).toMatch(/Mode léger : la porte suffit, pas de vérificateur à lancer/)
+  expect((w.states.flow as Flow).leger).toBe(true)
+  // Porte verte, aucun vérificateur : la conclusion passe, sans block de revue d'architecture.
+  expect((await stop($)).block).toBeUndefined()
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 'tl', reason: 'answer' } as never)
+  await w.clock.settle()
+  expect((w.states.flow as Flow).phase).toBe('done')
+  const rapport = Object.entries(w.disk).find(([k]) => k.includes('/rapports/'))?.[1] ?? ''
+  expect(rapport).toContain("## Architecture\n\nMode léger : porte seule, sans revue d'architecture.")
+})
+
+test('mode léger : un flow non léger (deux agents) garde la revue obligatoire, refus de conclure sans ARCHI', async ($, on) => {
+  const w = world(on)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  seedVerif(w, WINDOWS)
+  const { front, api } = await launchVerif($, w)
+  expect((w.states.flow as Flow).leger).toBeUndefined()
+  await $.tool.call({ tool: 'Edit', file_path: FILE, agentId: front, tool_use_id: 'n1' } as never)
+  w.verifRun.tsc = GREEN
+  await endTurn($, w, front, 'completed')
+  await endTurn($, w, api, 'completed')
+  expect((await stop($)).block).toMatch(/Revue d’architecture obligatoire \(revo-flow\) : la porte est verte, il reste l’étape ARCHI\./)
+})
+
+test('mode léger désactivé (option leger à false) : un plan qui serait léger ne l’est pas, la revue reste exigée', { options: { leger: false } as never }, async ($, on) => {
+  const w = world(on)
+  const reponse = await lancerLeger($, w)
+  expect(reponse).not.toMatch(/Mode léger/)
+  expect(w.asked.some(q => q.includes('Mode léger'))).toBe(false)
+  expect((w.states.flow as Flow).leger).toBeUndefined()
+  expect((await stop($)).block).toMatch(/Revue d’architecture obligatoire \(revo-flow\) : la porte est verte, il reste l’étape ARCHI\./)
+})
+
 // ── La livraison (v3.4) ──────────────────────────────────────────────────
 
 /** Un dépôt GitHub sur main, gh connecté : les commandes de la livraison, enregistrées, et le statut git après le flow. */

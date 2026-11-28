@@ -109,8 +109,8 @@ function commandesNonVerifiees(porte: RapportPorte | undefined): string[] {
 }
 
 /** La revue d'architecture quand elle n'est pas conforme : ko, non vérifiable, en attente, passée ou absente. */
-function archiNonVerifiee(archi: ArchiView | undefined): string[] {
-  if (!archi) return ['pas de revue d\'architecture']
+function archiNonVerifiee(archi: ArchiView | undefined, leger?: boolean): string[] {
+  if (!archi) return leger ? [] : ['pas de revue d\'architecture']
   return archi.verdict === 'ok' ? [] : [`revue d'architecture ${ARCHI_TEXTE[archi.verdict].replace(/ [✓✗]/, '')}`]
 }
 
@@ -133,7 +133,7 @@ function nonVerifieLine(input: RapportInput): string {
     ...porteNonVerifiee(input.verif, input.porte),
     ...commandesNonVerifiees(input.porte),
     ...criteresNonVerifies(input.criteres, input.verdicts),
-    ...archiNonVerifiee(input.archi),
+    ...archiNonVerifiee(input.archi, input.flow.leger),
   ]
   return items.length ? `Non vérifié : ${items.join(' ; ')}.` : 'Non vérifié : rien à signaler.'
 }
@@ -264,10 +264,13 @@ const ARCHI_TEXTE: Record<ArchiView['verdict'], string> = {
   passee: 'terminé sans revue (décision de l’utilisateur)',
 }
 
-/** La revue d'architecture : le verdict de l'étape ARCHI et sa preuve, ou ce qui l'a remplacée. */
-function archiSection(archi: ArchiView | undefined): string[] {
+/** La ligne du rapport d'un flow léger (plan d'un seul agent, 1 ou 2 fichiers, sans critère). */
+export const LEGER_RAPPORT = 'Mode léger : porte seule, sans revue d\'architecture.'
+
+/** La revue d'architecture : le verdict de l'étape ARCHI et sa preuve, ou ce qui l'a remplacée (le mode léger, ou rien). */
+function archiSection(archi: ArchiView | undefined, leger?: boolean): string[] {
   const out = ['## Architecture', '']
-  if (!archi) return [...out, `${ABSENT}pas de revue d'architecture pour ce flow.*`, '']
+  if (!archi) return [...out, leger ? LEGER_RAPPORT : `${ABSENT}pas de revue d'architecture pour ce flow.*`, '']
   out.push(`**Revue du vérificateur** : ${ARCHI_TEXTE[archi.verdict]}`)
   if (archi.preuve) out.push(`> ${archi.preuve.replace(/\s*\n\s*/g, ' ')}`)
   return [...out, '']
@@ -343,7 +346,7 @@ export function rapportMarkdown(input: RapportInput): string {
     ...perimetreSection(horsPlan),
     ...gateSection(verif, porte),
     ...criteriaSection(criteres, verdicts, web, mobile),
-    ...archiSection(archi),
+    ...archiSection(archi, flow.leger),
     ...papercutsSection(input.papercuts, input.trajectoires),
     ...crapSection(verif, porte),
     ...costSection(flow, lead, date, cache, budget),
