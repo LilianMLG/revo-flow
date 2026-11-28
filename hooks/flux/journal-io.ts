@@ -1,0 +1,161 @@
+// Ce que le flow laisse sur le disque et dans le store : le journal des flows (/revo-flow historique), le plan.md avec son budget et
+// le rapport de fin de flow. Pas de `$` ici : register.tsx passe un JournalCx (fluxCx).
+import type { EngineInterface } from 'claude-code'
+
+import type { Entry, Flow, FlowBudget, Lead } from '../../types'
+import type { CacheStats } from '../../types/cache'
+import type { VerifJournal } from '../../types/verif'
+import { budgetOfFlow, budgetPlanLine, ceilingOf, estimate, flowBudget, flowCost } from '../budget'
+import { addToJournal, dayKey, journalOf, planMarkdown, slug, total, type JournalEntry, type PlanInput } from '../lib'
+import { rapportMarkdown } from '../rapport'
+import { normalizePath } from '../cache/store'
+import type { Avale } from '../erreurs'
+import type { Gate } from '../verif/porte-base'
+import { mobileView } from '../verif/mobile-flux'
+import { webView } from '../verif/web-flux'
+import { flowPapercutsOf, papercutFields, trajectoiresOf, type PapercutsEtat } from './papercuts-io'
+
+type $ = EngineInterface
+
+/** Ce que le journal, le plan et le rapport demandent au moteur et à l'état de register.tsx ; les méthodes ne lèvent que comme $. */
+export type JournalCx = {
+  store: { get: $['store']['get']; set: $['store']['set'] }
+  fs: { write(path: string, text: string): Promise<void> }
+  now(): Promise<number>
+  /** Le dossier personnel de l'utilisateur, s'il est connu. */
+  home(): Promise<string | undefined>
+  entrees(): Promise<Entry[]>
+  /** Les stats du cache telles que les vues les affichent. */
+  lireStats(): Promise<CacheStats | null>
+  leadModel(): Promise<string>
+  setFlow(change: (f: Flow) => Flow): Promise<unknown>
+  /** La racine du projet du flow : celle de la porte, du cache, sinon du dépôt de la session. */
+  projectRoot(): Promise<string | undefined>
+  papercuts: PapercutsEtat
+  /** Garde la trace d'une erreur avalée par un `.catch` (doctor la montre) ; rend undefined, ou le repli. */
+  avale: Avale
+  opts: { papercuts: boolean; budget: string }
+}
+
+/** Le journal des flows (store du plugin), les plus récents d'abord. */
+export const JOURNAL_KEY = 'journal'
+
+/** « 2026-11-28 14:05 » : le jour et l'heure locale d'un horodatage. */
+function dateLine(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${dayKey(d)} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+/** Ajoute le flow fini au journal : durée, coût et sort de chaque agent, et la vérification, pour /revo-flow historique. */
+export async function journalize(cx: JournalCx, flow: Flow, lead: Lead, files: number, verifP: Promise<VerifJournal | undefined> = Promise.resolve(undefined)) {
+  // Lu avant d'attendre la vérification : un flow suivant peut démarrer pendant.
+  const papercuts = papercutFields(cx, flow)
+  const entry: JournalEntry = {
+    id: flow.id,
+    title: flow.title,
+    project: flow.project,
+    branch: flow.branch,
+    startedAt: flow.startedAt,
+    durationMs: (flow.endedAt ?? flow.startedAt) - flow.startedAt,
+    isStopped: flow.isStopped === true,
+    files,
+    lead: { modelId: lead.modelId, costUsd: lead.costUsd, tokens: total(lead.tokens) },
+    agents: flow.agents.map(a => ({
+      name: a.name,
+      model: a.model,
+      effort: a.effort,
+      status: a.status,
+      costUsd: a.costUsd,
+      tokens: total(a.tokens),
+      attempts: a.attempts ?? 1,
+      durationMs: a.startedAt !== undefined && a.endedAt !== undefined ? a.endedAt - a.startedAt : 0,
+    })),
+  }
+  const verif = await verifP.catch(() => undefined)
+  const prev = await cx.store.get(JOURNAL_KEY)
+  await cx.store.set(JOURNAL_KEY, addToJournal(prev, { ...entry, ...(verif ? { verif } : {}), ...budgetFields(flow, lead), ...papercuts }))
+}
+
+/** Le budget du flow pour le journal (v3.6) : estimé, plafond, réel, atteint ; et le motif d'un arrêt sur le plafond. */
+function budgetFields(flow: Flow, lead: Lead): Pick<JournalEntry, 'budget' | 'motif'> {
+  return {
+    ...(flow.budget ? { budget: budgetOfFlow(flow.budget, flowCost(flow, lead)) } : {}),
+    ...(flow.arret ? { motif: flow.arret } : {}),
+  }
+}
+
+/** Le plan en markdown, à côté des graphes : ~/.claude/revo-flow/plans/<titre>.md, réécrit à chaque nouveau plan ; avec la ligne du budget. */
+export async function writePlanFile(cx: JournalCx, plan: PlanInput, flow: Flow, budget?: string): Promise<string | undefined> {
+  const home = await cx.home()
+  if (!home) return undefined
+  const date = dateLine(new Date(await cx.now()))
+  const path = `${normalizePath(home)}/.claude/revo-flow/plans/${slug(plan.title) || 'plan'}.md`
+  await cx.fs.write(path, planMarkdown(plan, { request: flow.request, project: flow.project, branch: flow.branch, date, ...(budget ? { budget } : {}) }))
+  return path
+}
+
+/**
+ * Le budget d'un plan (v3.6) : l'estimation tirée du journal des flows (sinon les valeurs par défaut), le plafond que l'option en tire
+ * (auto : 2 × l'estimation ; un nombre : ce plafond en euros ; off : rien), et la ligne du dialogue de validation et du plan.md.
+ */
+export async function planBudget(cx: JournalCx, plan: PlanInput): Promise<{ budget: FlowBudget | undefined; line: string | undefined }> {
+  if (cx.opts.budget === 'off') return { budget: undefined, line: undefined }
+  // Le modèle de la session : l'orchestrateur est estimé sur les flows du journal menés par la même famille de modèle.
+  const leadModel = await cx.leadModel()
+  const est = estimate(plan, journalOf(await cx.store.get(JOURNAL_KEY)), leadModel)
+  const plafond = ceilingOf(est.usd, cx.opts.budget)
+  return { budget: flowBudget(est, plafond), line: budgetPlanLine(est, plafond) }
+}
+
+/** Ce que le rapport reçoit de la porte : résultat, critères, verdicts, revue d'architecture, preuves web et mobile. */
+function rapportPorte(g: Gate | undefined) {
+  return {
+    porte: g ? { resultat: g.dernier, accepte: g.accepte, gelesModifies: g.gelesModifies } : undefined,
+    criteres: g?.criteres,
+    verdicts: g?.verdicts,
+    ...(g?.archi || g?.archiPassee ? { archi: { verdict: g.archiPassee ? ('passee' as const) : g.archi!.verdict, ...(g.archi ? { preuve: g.archi.preuve } : {}) } } : {}),
+    ...(g?.web ? { web: webView(g) } : {}),
+    ...(g?.mobile ? { mobile: mobileView(g) } : {}),
+  }
+}
+
+/**
+ * Le rapport de flow (rapportMarkdown) à côté des plans : ~/.claude/revo-flow/rapports/<titre>.md, écrit une fois la vérification connue.
+ * Un flow arrêté n'a pas de rapport, sauf arrêté par le budget (le dossier est écrit quand même) ; le chemin est gardé dans le flow
+ * (rapportFile) pour le bouton « rapport.md ».
+ */
+export async function writeRapport(cx: JournalCx, flow: Flow, lead: Lead, verifP: Promise<VerifJournal | undefined>, g: Gate | undefined): Promise<string | undefined> {
+  if (flow.isStopped && flow.arret !== 'budget') return undefined
+  // Les papercuts et la trajectoire du flow (v3.7), lus avant d'attendre : un flow suivant peut démarrer pendant la vérification.
+  const papercuts = cx.opts.papercuts ? { papercuts: flowPapercutsOf(cx.papercuts, flow), trajectoires: trajectoiresOf(cx.papercuts, flow) } : {}
+  const home = await cx.home()
+  if (!home) return undefined
+  const verif = await verifP.catch(() => undefined)
+  const date = dateLine(new Date(flow.endedAt ?? (await cx.now())))
+  const text = rapportMarkdown({
+    flow,
+    lead,
+    entries: await cx.entrees(),
+    date,
+    verif,
+    ...rapportPorte(g),
+    cache: (await cx.lireStats())?.flow,
+    ...(await rapportExtras(cx, flow, lead)),
+    ...papercuts,
+  })
+  const path = `${normalizePath(home)}/.claude/revo-flow/rapports/${slug(flow.title) || 'rapport'}.md`
+  await cx.fs.write(path, text)
+  await cx.setFlow(f => (f.id === flow.id ? { ...f, rapportFile: path } : f))
+  return path
+}
+
+/** Ce que le rapport reçoit en plus (v3.6) : les fichiers touchés hors du plan, le budget, la racine du dépôt (fichiers hors dépôt écartés). */
+async function rapportExtras(cx: JournalCx, flow: Flow, lead: Lead): Promise<{ horsPlan?: { agent: string; fichiers: string[] }[]; budget?: ReturnType<typeof budgetOfFlow>; racine?: string }> {
+  const horsPlan = flow.agents.filter(a => a.horsPlan?.length).map(a => ({ agent: a.name, fichiers: a.horsPlan! }))
+  const racine = await cx.projectRoot()
+  return {
+    ...(horsPlan.length ? { horsPlan } : {}),
+    ...(flow.budget ? { budget: budgetOfFlow(flow.budget, flowCost(flow, lead)) } : {}),
+    ...(racine ? { racine } : {}),
+  }
+}
