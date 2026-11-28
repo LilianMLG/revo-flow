@@ -793,7 +793,8 @@ export async function verifierBrief(cx: PorteCx): Promise<string | undefined> {
   if (!g) return undefined
   const stat = g.commit ? await cx.git(g.ref.racine, ['diff', '--stat', g.commit, '--']) : ''
   const graph = cx.opts.web === 'off' && cx.opts.mobile === 'off' ? null : await cx.graphOf(g.ref).catch(cx.avale('cache.graphe', null))
-  const archi = cx.opts.architecture ? await archiBrief(cx, g).catch(cx.avale('porte.archi')) : undefined
+  // En mode léger, la revue d'architecture n'est pas exigée : le brief ne l'ajoute pas.
+  const archi = cx.opts.architecture && !g.leger ? await archiBrief(cx, g).catch(cx.avale('porte.archi')) : undefined
   return verifierTask(g.criteres, stat, withoutCrap(verifOf(cx, g)?.commandes ?? []), g.triches, await preuveTask(cx, g.ref, graph), archi)
 }
 
@@ -850,11 +851,14 @@ async function preuveTask(cx: PorteCx, ref: ProjectRef, graph: Graph | null | un
   return verifierWebTask(await webDispo(cx, ref, graph))
 }
 
+/** La revue d'architecture est-elle exigée ? Option active, vérificateur enregistré, et flow hors mode léger. */
+const archiExigee = (cx: PorteCx, g: Gate) => cx.opts.architecture && cx.hasVerifier() && !g.leger
+
 /** La réponse du vérificateur : un verdict par critère (parseVerdicts), dans le panneau ; une réponse sans aucun verdict lisible ne remplace pas la précédente. */
 export async function readVerdicts(cx: PorteCx, answer: string) {
   const g = cx.gate()
   if (!g) return
-  const avecArchi = cx.opts.architecture && cx.hasVerifier()
+  const avecArchi = archiExigee(cx, g)
   if (!g.criteres.length && !avecArchi) return
   const tous = parseVerdicts(answer, avecArchi ? [...g.criteres, ARCHI_CRITERE] : g.criteres)
   const lisible = (v: CritereVerdict) => !/^pas de verdict|^réponse du vérificateur illisible/.test(v.preuve)
@@ -930,7 +934,7 @@ async function criteresQuestion(cx: PorteCx, g: Gate, kos: ReturnType<typeof koC
  * la porte, puis la question. Rend le texte du block, ou rien.
  */
 async function archiGate(cx: PorteCx, g: Gate): Promise<string | undefined> {
-  if (!cx.opts.architecture || !cx.hasVerifier() || g.archiPassee) return undefined
+  if (!archiExigee(cx, g) || g.archiPassee) return undefined
   // Un vérificateur au travail : sa réponse arrive, le tour peut finir (le flow ne se clôt pas avant elle).
   if (await verifierRunning(cx)) return undefined
   const a = g.archi
@@ -1003,6 +1007,8 @@ export async function restoreVerif(cx: PorteCx) {
     ...(saved.criteresBlocks ? { criteresBlocks: saved.criteresBlocks } : {}),
     ...(saved.criteresPasses ? { criteresPasses: true } : {}),
     ...(saved.relancesPanne ? { relancesPanne: saved.relancesPanne } : {}),
+    // Le mode léger vit dans le flow : la porte reconstruite le reprend.
+    ...(flow.leger ? { leger: true } : {}),
   }
   cx.setGate(g)
   // La preuve web : un serveur en question, en démarrage ou prêt est mort avec le module (arrete) ; les captures restent.

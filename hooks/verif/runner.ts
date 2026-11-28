@@ -102,6 +102,21 @@ export function fillSorties(io: Pick<VerifIo, 'os' | 'sorties'>, argv: string[])
   return argv.map(t => (t.includes(SORTIES) ? t.replace(SORTIES_RE, (_, rest: string) => joinPath(io, io.sorties, rest.replace(/^\//, ''))) : t))
 }
 
+/** Le refus du garde de Claude Code (sec-default) : un mod ne lance pas une commande que les permissions de la session ne permettent pas en Bash. */
+const REFUS_PERMISSION = /repeats a Bash call that is not allowed/i
+
+/**
+ * La panne d'une commande refusée par les permissions, avec la règle à ajouter : « Bash(<commande>:*) » (préfixe sans le chemin final
+ * ni les options), et sous Windows aussi la forme « cmd /c … » que la porte lance réellement. undefined si ce n'est pas ce refus.
+ */
+export function refusPermission(msg: string, argv: readonly string[], os: 'windows' | 'posix'): string | undefined {
+  if (!REFUS_PERMISSION.test(msg)) return undefined
+  const prefixe = argv.filter(t => t !== '.' && !t.startsWith('-') && !t.includes('{')).slice(0, 3).join(' ')
+  const lance = withShell([...argv], os)
+  const regles = [`Bash(${prefixe}:*)`, ...(lance.length > argv.length ? [`Bash(${lance.slice(0, lance.length - argv.length).join(' ')} ${prefixe}:*)`] : [])]
+  return `non permise par les réglages de Claude Code : ajoute ${regles.map(r => `« ${r} »`).join(' et ')} à permissions.allow (.claude/settings.json du projet), puis relance la porte`
+}
+
 /**
  * Un lancement : jamais d'exception, une erreur de run devient `echec`. Un délai se voit à l'exception (« timed out ») ou, si run rend
  * la main sans lever, à un code non nul (ou absent) arrivé au bout du délai.
@@ -120,7 +135,8 @@ async function exec(io: VerifIo, lancement: Lancement, timeoutMs: number): Promi
     const msg = e instanceof Error ? e.message : String(e)
     const dureeMs = (await io.now()) - t0
     const delai = /time ?out|timed out|délai/i.test(msg) || dureeMs >= timeoutMs
-    return { l, exitCode: -1, stdout: '', stderr: msg, dureeMs, ...(delai ? delaiDepasse(timeoutMs) : { echec: `lancement impossible : ${msg.slice(0, 160)}` }) }
+    const echec = refusPermission(msg, l.argv, io.os) ?? `lancement impossible : ${msg.slice(0, 160)}`
+    return { l, exitCode: -1, stdout: '', stderr: msg, dureeMs, ...(delai ? delaiDepasse(timeoutMs) : { echec }) }
   }
 }
 

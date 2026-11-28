@@ -124,6 +124,8 @@ export type Flow = {
   arret?: 'budget'
   /** Le budget du flow (v3.6), posé à la validation du plan ; absent avec l'option budget à off. */
   budget?: FlowBudget
+  /** Mode léger : un seul agent, 1 ou 2 fichiers déclarés, sans critère ; la porte suffit, sans revue d'architecture. */
+  leger?: true
 }
 
 /** L'orchestrateur : le fil principal, sur le modèle de la session. */

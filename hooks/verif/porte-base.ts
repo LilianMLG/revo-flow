@@ -161,6 +161,8 @@ export type Gate = {
   archiBlocks?: number
   /** Terminé sans revue d'architecture, sur décision de l'utilisateur. */
   archiPassee?: boolean
+  /** Mode léger (plan d'un seul agent, 1 ou 2 fichiers, sans critère) : la porte suffit, la revue d'architecture n'est pas exigée. */
+  leger?: boolean
   /** Le compteur de modifications au moment des derniers verdicts du vérificateur : un ko rendu avant une correction est à rejuger. */
   verdictsSeq?: number
   /** Les block rendus pour des critères ko (v3.6, plafond comme la porte). */

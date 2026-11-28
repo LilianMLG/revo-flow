@@ -73,8 +73,11 @@ export async function journalize(cx: JournalCx, flow: Flow, lead: Lead, files: n
   }
   const verif = await verifP.catch(() => undefined)
   const prev = await cx.store.get(JOURNAL_KEY)
-  await cx.store.set(JOURNAL_KEY, addToJournal(prev, { ...entry, ...(verif ? { verif } : {}), ...budgetFields(flow, lead), ...papercuts }))
+  await cx.store.set(JOURNAL_KEY, addToJournal(prev, { ...entry, ...(verif ? { verif } : {}), ...budgetFields(flow, lead), ...papercuts, ...legerField(flow) }))
 }
+
+/** Le mode léger dans le journal : présent seulement pour un flow léger. */
+const legerField = (flow: Flow): Pick<JournalEntry, 'leger'> => (flow.leger ? { leger: true } : {})
 
 /** Le budget du flow pour le journal (v3.6) : estimé, plafond, réel, atteint ; et le motif d'un arrêt sur le plafond. */
 function budgetFields(flow: Flow, lead: Lead): Pick<JournalEntry, 'budget' | 'motif'> {

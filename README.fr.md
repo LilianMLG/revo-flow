@@ -273,6 +273,7 @@ Depuis la v3.2, chaque flow vérifié finit par une **revue d'architecture oblig
 - **La porte attend la revue** : une fois la porte verte, la conclusion est refusée tant qu'il n'y a pas de verdict ARCHI (l'orchestrateur reçoit la consigne de lancer le vérificateur). Sur un `ko`, il corrige (lui-même ou en reprenant l'agent concerné), puis relance une revue : un `ko` dont le code a changé depuis exige une nouvelle revue. 3 tentatives, puis la décision revient à vous (**Terminer sans** ou **Une tentative de plus**) ; l'action `exception` de l'outil `verif` marche aussi. Le flow ne se clôt pas tant qu'un vérificateur lancé n'a pas répondu.
 - **Affichage** : ligne « architecture » de la section Vérification du panneau (revue attendue, conforme, ko avec sa preuve), section « Architecture » du rapport de flow, champ `archi` du journal.
 - **Option `architecture`** (`/config`, oui par défaut) : `non` rend le vérificateur facultatif, comme avant la v3.2.
+- **Mode léger** (option `leger`, oui par défaut) : un plan d'un seul agent hors vérificateur, qui déclare 1 ou 2 fichiers (un motif compte pour un) et n'a aucun critère, n'exige pas la revue : la porte suffit. Sans fichier déclaré, le plan n'est pas léger.
 
 ### Score CRAP
 
@@ -312,6 +313,7 @@ Depuis la v2.2, revo-flow découvre les agents déjà installés sur ton Claude 
 | `livraison` | oui | livraison (v3.4 GitHub, v3.5 GitLab) : en fin de flow vérifié, propose d'ouvrir la PR ou la MR (brouillon ou prête) ; revo-flow fait branche, commit des fichiers du flow, push nommé et `gh pr create` ou `glab mr create` avec le rapport ; jamais de merge ; `non` : rien n'est proposé |
 | `gardeMerge` | oui | garde anti-merge (v3.3) : refuse toute commande de Claude qui fusionnerait une PR ou une MR, armerait l'auto-merge ou pousserait sur la branche par défaut, dans un flow ou non ; `non` : aucune garde |
 | `architecture` | oui | revue d'architecture obligatoire du vérificateur à la fin de chaque flow vérifié (v3.2) : fichiers au bon endroit, conventions, rien de redéfini ; la porte attend son verdict ; `non` la rend facultative |
+| `leger` | oui | mode léger des petites demandes : un plan d'un seul agent (hors vérificateur) qui déclare 1 ou 2 fichiers et n'a aucun critère se contente de la porte, sans revue d'architecture ni vérificateur ; le dialogue de validation et le rapport le disent ; `non` : la revue d'architecture reste exigée à chaque flow vérifié |
 | `agents` | oui | catalogue des agents installés (projet, dossier personnel, plugins activés) proposé à l'orchestrateur ; un sous-agent du plan peut en prendre le type, avec son modèle et son effort ; `non` : rien n'est lu ni proposé, `general-purpose` comme avant |
 
 Sur l'app desktop, `/revo-flow` n'apparaît pas toujours dans le menu `/` : tape la commande en entier, elle fonctionne.

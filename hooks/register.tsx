@@ -55,6 +55,7 @@ import {
   describeCall,
   dispatchText,
   draftTitle,
+  estLeger,
   euros,
   findAgent,
   finishTasks,
@@ -164,6 +165,8 @@ const opts = {
   livraison: true,
   /** La revue d'architecture obligatoire du vérificateur (v3.2). */
   architecture: true,
+  /** Le mode léger : un plan d'un seul agent, 1 ou 2 fichiers déclarés, sans critère, se contente de la porte (pas de revue d'architecture). */
+  leger: true,
   /** Le budget par flow (v3.6) : auto (2 × l'estimation), off, ou un plafond en euros (« 12,5 »). */
   budget: 'auto',
   /** Les papercuts (v3.7) : l'outil papercut, les papercuts connus dans les briefs, la trajectoire des agents et l'alerte d'agent bloqué. */
@@ -1559,7 +1562,7 @@ async function cancelPlan($: $) {
  * Sans personne à qui demander (-p), le plan part : la validation ne doit jamais bloquer le flow. Dialogue fermé
  * (Échap) : annulé, aucun agent ne part sans accord. Un texte libre (« Other ») vaut refus, transmis au modèle.
  */
-function decide($: $, plan: PlanInput, budget?: string): Promise<Decision> {
+function decide($: $, plan: PlanInput, budget?: string, leger = false): Promise<Decision> {
   return new Promise(resolve => {
     let isSettled = false
     const settle = (d: Decision) => {
@@ -1569,7 +1572,7 @@ function decide($: $, plan: PlanInput, budget?: string): Promise<Decision> {
       if (pendingPreview?.question === question) pendingPreview = undefined
       resolve(d)
     }
-    const question = planQuestion(plan, budget)
+    const question = planQuestion(plan, budget, leger)
     pendingDecision = settle
     pendingPreview = { question, markdown: planMarkdown(plan) }
     void askOr($, question, ['Lancer', 'Annuler'], { headless: 'Lancer', dismissed: 'Annuler' }).then(answer =>
@@ -1711,6 +1714,8 @@ function readOptions(o: PluginOptions) {
   opts.livraison = (o as { livraison?: unknown }).livraison !== false
   // La revue d'architecture (v3.2) : obligatoire par défaut, à chaque flow vérifié.
   opts.architecture = (o as { architecture?: unknown }).architecture !== false
+  // Le mode léger : actif par défaut ; à false, chaque flow vérifié garde la revue d'architecture.
+  opts.leger = (o as { leger?: unknown }).leger !== false
   // Le budget par flow (v3.6) : auto par défaut (2 × l'estimation du plan), off, ou un plafond en euros.
   opts.budget = budgetOption((o as { budget?: unknown }).budget)
   // Les papercuts et l'alerte d'agent bloqué (v3.7) : actifs par défaut.
@@ -1947,7 +1952,7 @@ export const register: Register = (on, options) => {
     return {
       text: `revo-flow : ${modelLabel(model)} lit la demande et les specs, puis prépare le plan et l’équipe d’agents…`,
       context: [
-        leadBrief(opts.cache, opts.verif !== 'off', opts.crap, agentsInstalles.length > 0, opts.architecture && hasVerifier),
+        leadBrief(opts.cache, opts.verif !== 'off', opts.crap, agentsInstalles.length > 0, opts.architecture && hasVerifier, opts.leger),
         ...(agentsNote ? [agentsNote] : []),
         ...(brief ? [brief] : []),
         ...(papercutsNote ? [papercutsNote] : []),
@@ -2254,9 +2259,12 @@ export const register: Register = (on, options) => {
     if ('error' in typed) return { deny: `Plan refusé : ${typed.error}` }
     const { plan } = typed
     claimed.clear()
+    // Le mode léger : un seul agent, 1 ou 2 fichiers déclarés, sans critère ; la porte suffit, sans revue d'architecture.
+    const leger = opts.leger && opts.verif !== 'off' && estLeger(plan)
     // Les critères d'acceptation (lot 2) : à la porte (vérificateur, testeur) et au panneau.
     if (gate && gate.flowId === flow.id) {
       const g = gate
+      g.leger = leger
       g.criteres = plan.criteres ?? []
       g.verdicts = undefined
       await persistVerif(porteCx($), g)
@@ -2270,8 +2278,9 @@ export const register: Register = (on, options) => {
     const { budget, line } = await planBudget(fluxCx($), plan).catch(avale('plan.budget', { budget: undefined, line: undefined }))
     // Le plan en .md : un fichier à garder ou à rouvrir (bouton « plan.md » du panneau) ; il ne bloque jamais le plan.
     const planFile = await writePlanFile(fluxCx($), plan, flow, line).catch(avale('plan.fichier'))
-    await setFlow($, ({ budget: _b, ...f }) => ({
+    await setFlow($, ({ budget: _b, leger: _l, ...f }) => ({
       ...f,
+      ...(leger ? { leger: true as const } : {}),
       title: plan.title,
       summary: plan.summary,
       phase: 'dispatch',
@@ -2281,14 +2290,14 @@ export const register: Register = (on, options) => {
       ...(budget ? { budget } : {}),
     }))
     if (opts.validerPlan) {
-      const d = await decide($, plan, line)
+      const d = await decide($, plan, line, leger)
       if (!d.isLaunched) {
         await resetPlan($)
         return { result: (d.note ? `${CANCELLED} Sa réponse : « ${d.note} »` : CANCELLED) as never }
       }
       await setFlow($, f => ({ ...f, isApproved: true }))
     }
-    return { result: dispatchText(plan) as never }
+    return { result: dispatchText(plan, leger) as never }
   }).catch(() => avale('hook.plan', { deny: 'revo-flow : le plan n’a pas pu être enregistré, réessaie.' })('plantage du hook, erreur non transmise'))
 
   // Le dialogue de validation du plan : le plan en markdown s'affiche en aperçu à côté de « Lancer » et « Annuler ».

@@ -6,7 +6,7 @@ import { PAQUET_MS, dartTests, globMatch, hasGenAnnotation, paquetMax, parFichie
 import { normalizeMessage, parseOutput, signatureKey, SORTIE_MESSAGE, toRoot } from '../../hooks/verif/parse'
 import { addBase, baseFor, classify } from '../../hooks/verif/base'
 import { criteresKoText, panneQuestion, panneText, pannesOf, reportText, summaryLine } from '../../hooks/verif/report'
-import { durationOf, fillSorties, glisse, projectArgv, purgeOutputs, runBase, runGate, timeoutFor, timeoutOf, type VerifIo } from '../../hooks/verif/runner'
+import { durationOf, fillSorties, glisse, projectArgv, purgeOutputs, refusPermission, runBase, runGate, timeoutFor, timeoutOf, type VerifIo } from '../../hooks/verif/runner'
 import { OSES, WINDOWS, native, type Os } from '../helpers/os'
 
 const json = (x: unknown) => JSON.stringify(x)
@@ -1258,3 +1258,25 @@ for (const os of OSES) {
     })
   })
 }
+
+describe('refusPermission : le garde de Claude Code refuse la commande', () => {
+  const REFUS = 'revo-flow: $.process.run: this repeats a Bash call that is not allowed; serve an allowed call at tool.run'
+
+  test('sous Windows : la règle de la commande et sa forme cmd /c', () => {
+    const t = refusPermission(REFUS, ['claude', 'plugin', 'test', '.'], 'windows')
+    expect(t).toContain('non permise par les réglages de Claude Code')
+    expect(t).toContain('« Bash(claude plugin test:*) »')
+    expect(t).toContain('« Bash(cmd /c claude plugin test:*) »')
+    expect(t).toContain('permissions.allow')
+  })
+
+  test('hors Windows ou commande sans cmd /c : une seule règle, sans options ni jetons', () => {
+    const t = refusPermission(REFUS, ['npx', 'vitest', 'run', '--reporter=json', '{fichiers}'], 'posix')
+    expect(t).toContain('« Bash(npx vitest run:*) »')
+    expect(t).not.toContain('cmd /c')
+  })
+
+  test('une autre erreur de lancement : undefined', () => {
+    expect(refusPermission('spawn ENOENT', ['claude', 'plugin', 'test', '.'], 'windows')).toBeUndefined()
+  })
+})
