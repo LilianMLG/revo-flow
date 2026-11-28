@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(claude plugin test:*)",
+      "Bash(cmd /c claude plugin test:*)",
+      "Bash(claude plugin validate:*)",
+      "Bash(cmd /c claude plugin validate:*)"
+    ]
+  }
+}
