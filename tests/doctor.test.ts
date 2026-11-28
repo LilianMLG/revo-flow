@@ -288,6 +288,36 @@ describe('doctorText : rien de reconnu', () => {
   })
 })
 
+describe('doctorText : erreurs récentes', () => {
+  const ERREURS = ['livraison.rapport : EPERM (×2, 2026-11-28 14:05)', 'cache.graphe : graphe illisible (×1, 2026-11-28 13:00)']
+
+  test('une erreur avalée apparaît à la fin, avec leur nombre', () => {
+    const t = doctorText(complet({ erreurs: ERREURS }))
+    expect(lines(t).at(-3)).toBe('Erreurs récentes (2)')
+    expect(lines(t).at(-2)).toBe(`  ${ERREURS[0]}`)
+    expect(lines(t).at(-1)).toBe(`  ${ERREURS[1]}`)
+    expect(t).toMatch(/Pièges {7}aucun\n\nErreurs récentes/)
+  })
+
+  test('avec plus d’erreurs au journal que de lignes montrées : « n sur total »', () => {
+    const t = doctorText(complet({ erreurs: ERREURS, erreursTotal: 30 }))
+    expect(lines(t).at(-3)).toBe('Erreurs récentes (2 sur 30)')
+    expect(lines(doctorText(complet({ erreurs: ERREURS, erreursTotal: 2 }))).at(-3)).toBe('Erreurs récentes (2)')
+  })
+
+  test('sans erreur (absent ou vide), le texte est inchangé', () => {
+    const sans = doctorText(complet())
+    expect(doctorText(complet({ erreurs: [] }))).toBe(sans)
+    expect(sans).not.toMatch(/Erreurs récentes/)
+  })
+
+  test('sans projet git, les erreurs se disent aussi', () => {
+    const t = doctorText({ ...complet(), nom: undefined, commandes: [], stats: null, agents: [], erreurs: ERREURS })
+    expect(t).toMatch(/Erreurs récentes \(2\)/)
+    expect(doctorText({ ...complet(), nom: undefined, commandes: [], stats: null, agents: [], erreurs: [] })).not.toMatch(/Erreurs récentes/)
+  })
+})
+
 describe('manifestsOf', () => {
   test('package.json d’abord, puis les configurations de la racine ; au plus 5, le reste en « … »', () => {
     expect(manifestsOf(['nuxt.config.ts', 'vitest.config.ts', 'src/a.ts'], { 'package.json': '{}', 'tsconfig.json': '{}' })).toEqual(['package.json', 'nuxt.config.ts', 'vitest.config.ts', 'tsconfig.json'])

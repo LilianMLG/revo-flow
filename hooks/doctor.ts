@@ -53,6 +53,10 @@ export type DoctorInput = {
   livraison?: string
   /** Code Mode de Claude Code (expérimental) actif dans cette session ; absent = rubrique non affichée. */
   codeMode?: boolean
+  /** Les erreurs avalées par les `.catch` de revo-flow pendant la session, déjà écrites (erreursDoctor) ; absent ou vide = rien d'affiché. */
+  erreurs?: string[]
+  /** Le nombre total d'erreurs du journal, quand il dépasse les lignes montrées : « 10 sur 30 ». */
+  erreursTotal?: number
 }
 
 /** La variable d'environnement qui active Code Mode dans Claude Code (v2.1.323 et suivantes). */
@@ -239,6 +243,13 @@ function webProofNote({ web, mobile }: Pick<DoctorInput, 'web' | 'mobile'>): str
   return [suite(`preuve web : l’extension Claude in Chrome n’est pas disponible en Code Mode (documentation de Claude Code) ; ${repli}`)]
 }
 
+/** La rubrique des erreurs récentes, après les pièges : un titre avec leur nombre, une ligne chacune ; rien s'il n'y en a pas. */
+function erreursLines(erreurs: string[] | undefined, total = 0): string[] {
+  if (!erreurs?.length) return []
+  const compte = total > erreurs.length ? `${erreurs.length} sur ${total}` : `${erreurs.length}`
+  return ['', `Erreurs récentes (${compte})`, ...erreurs.map(e => `  ${e}`)]
+}
+
 /**
  * Le texte de /revo-flow doctor. Sans projet : le dit, et dit que la porte ne fera rien. Avec un projet : stack, porte, une ligne par
  * commande, CRAP, base de référence, cache, agents, pièges.
@@ -253,6 +264,7 @@ export function doctorText(input: DoctorInput): string {
       'Ouvrez Claude Code dans un dépôt git, puis relancez /revo-flow doctor.',
       // Code Mode tient à la session, pas au projet : il se dit ici aussi (sans projet, ni preuve web ni mobile à rappeler).
       ...codeModeLines({ codeMode: input.codeMode }),
+      ...erreursLines(input.erreurs, input.erreursTotal),
     ].join('\n')
   }
   const lignes = [`revo-flow doctor · ${input.nom}`]
@@ -271,6 +283,7 @@ export function doctorText(input: DoctorInput): string {
   lignes.push(...codeModeLines(input))
   if (input.pieges.length === 0) lignes.push(ligne('Pièges', 'aucun'))
   else input.pieges.forEach((p, i) => lignes.push(i === 0 ? ligne('Pièges', p) : suite(p)))
+  lignes.push(...erreursLines(input.erreurs, input.erreursTotal))
   return lignes.join('\n')
 }
 
