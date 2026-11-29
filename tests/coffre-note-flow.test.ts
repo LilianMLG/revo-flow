@@ -5,7 +5,8 @@ import { expect, test } from 'claude-code/testing'
 import { HUB_FLOWS } from '../hooks/coffre-note'
 import { dayKey } from '../hooks/lib'
 import { coffreTool, creeCoffreEtat } from '../hooks/flux/coffre-io'
-import { ecrireNoteFlow, prendDeclaration, type CoffreNoteCx } from '../hooks/flux/coffre-note-io'
+import { ecrireNoteFlow, finCoffre, prendDeclaration, type CoffreNoteCx } from '../hooks/flux/coffre-note-io'
+import { cheminRapport } from '../hooks/flux/journal-io'
 import { creePapercutsEtat } from '../hooks/flux/papercuts-io'
 import type { Papercut } from '../hooks/papercut'
 import type { Gate } from '../hooks/verif/porte-base'
@@ -248,5 +249,43 @@ for (const os of OSES) {
     expect(vide.ecrits).toEqual([])
     expect(vide.toasts.length).toBe(1)
     expect(vide.avalees).toEqual(['coffre.lecture'])
+  })
+}
+
+for (const os of OSES) {
+  test(`finCoffre : bilan lu avant la porte (notes servies, tokens), note écrite ; elle cite les notes servies en liens et le rapport du flow (${os.nom})`, async () => {
+    const w = monde(os, { 'Tech/Supabase.md': 'Les policies.' })
+    w.cx.coffre.suivi = { flowId: FLOW_ID, servies: ['Supabase', 'Disparue'], injecte: 120 }
+    await noter(w.cx, DECLARE)
+    let porte!: (v: VerifJournal) => void
+    const p = finCoffre(w.cx, flowDe(), LEAD, new Promise<VerifJournal | undefined>(r => (porte = r)))
+    // A next flow resets the follow-up while this one waits for its gate.
+    w.cx.coffre.suivi = { flowId: 'suivant', servies: ['Autre'], injecte: 9 }
+    porte(VERT)
+    expect(await p).toEqual({ servies: ['Supabase', 'Disparue'], injecte: 120, ecrite: `${w.racine}/${DOSSIER}/${NOTE}` })
+    const note = w.lis(`${DOSSIER}/${NOTE}`)!
+    const rapport = cheminRapport(os.home, flowDe())!
+    expect(rapport.endsWith('/.claude/revo-flow/rapports/code-promo-panier.md')).toBe(true)
+    expect(note).toMatch(/^- Notes du coffre servies : \[\[Supabase\]\], Disparue$/m)
+    expect(note).toContain(`- Rapport du flow : \`${rapport}\``)
+    expect(note.indexOf('- Notes du coffre servies')).toBeLessThan(note.indexOf("## Déclaré par l'orchestrateur"))
+    expect(note).toContain('notes-lues: [Supabase, Disparue]')
+  })
+
+  test(`finCoffre : la raison quand la note n'est pas écrite (lecture seule, flow arrêté, coffre illisible, écriture ratée), le filet ; sans coffre undefined (${os.nom})`, async () => {
+    const w = monde(os, { 'a.md': 'a' })
+    expect(await finCoffre(w.cx, flowDe(), LEAD, Promise.resolve(VERT))).toEqual({ servies: [], injecte: 0, ecrite: `${w.racine}/${DOSSIER}/${NOTE}`, raison: 'filet' })
+    expect(await finCoffre(w.cx, flowDe({ isStopped: true, arret: 'budget' }), LEAD, Promise.resolve(VERT))).toEqual({ servies: [], injecte: 0, raison: 'arrete' })
+    w.cx.opts.coffre.ecriture = false
+    expect(await finCoffre(w.cx, flowDe(), LEAD, Promise.resolve(VERT))).toEqual({ servies: [], injecte: 0, raison: 'lecture-seule' })
+    const illisible = monde(os)
+    expect(await finCoffre(illisible.cx, flowDe(), LEAD, Promise.resolve(VERT))).toEqual({ servies: [], injecte: 0, raison: 'illisible' })
+    const rate = monde(os, { 'a.md': 'a' })
+    rate.m.echecEcriture = true
+    expect(await finCoffre(rate.cx, flowDe(), LEAD, Promise.resolve(VERT))).toEqual({ servies: [], injecte: 0, raison: 'erreur', erreur: 'EACCES' })
+    const sans = monde(os, { 'a.md': 'a' })
+    sans.cx.opts.coffre.chemins = []
+    expect(await finCoffre(sans.cx, flowDe(), LEAD, Promise.resolve(VERT))).toBe(undefined)
+    expect(sans.m.acces + sans.m.homes).toBe(0)
   })
 }

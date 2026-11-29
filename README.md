@@ -73,6 +73,20 @@ Without `/revo-flow`, the mod does nothing, except the merge guard.
 
 **Merge guard (v3.3).** In every session, in a flow or not, revo-flow refuses any Claude command that would merge a PR or MR (`gh pr merge`, `glab mr merge`, the GitHub and GitLab merge APIs), arm auto-merge (`--auto`, `merge_when_pipeline_succeeds`, GitLab push options), or push to the default branch (`main`, `master`, `origin/HEAD`, `--all`, `--branches`, `--mirror`, direct writes through the API). A push must name its branch: `git push` or `git push origin HEAD` is refused, `git push -u origin <branch>` passes. Fixing, pushing a work branch, opening or updating a PR or MR still pass; merging stays with you. It also covers the commands Claude types while `/ship` or `/steward` watches a PR. It is a second barrier, not the guarantee: protect the branch on the server (approval required, merge restricted to maintainers).
 
+## Obsidian vault (v3.9, optional)
+
+The cache knows the **code**; the vault holds what the code does not say: the **people** and the **decisions** (why a choice was made, what was ruled out, conventions, traps already paid for). revo-flow can read your Obsidian vault when a flow starts and leave a note when it ends. Full details in [README.fr.md](README.fr.md#coffre-obsidian-v39).
+
+**Opt-in.** The `coffre` option is empty by default. Without a vault, revo-flow behaves exactly as in 3.8.0: same `/revo-flow` context, same agent prompts, same tools, nothing read or written, no toast.
+
+- **Read.** An orchestrator brief of at most 800 tokens, after the cache brief (conventions notes, then the 6 best notes for the request); an excerpt of at most 300 tokens at the end of each sub-agent's prompt (3 notes at most, those its mission cites); the `mcp__revo-flow__coffre` tool: `chercher` (keywords, 10 notes at most), `lire` (a note, in parts of 2,000 tokens), `noter` (orchestrator only).
+- **Written.** One note per flow, after the gate, in `<vault>/<coffreDossier>/YYYY-MM-DD <title>.md`. "Constaté par revo-flow" (gate, criteria, duration, cost, notes served, report path, files, papercuts: measured) is kept apart from "Déclaré par l'orchestrateur, non vérifié" (what the orchestrator declared with `noter`). The file name is unique (never overwrites), a "Flows revo-flow" hub lists the notes, and without `noter` a safety-net note with the measured part only is written. Nothing for a stopped flow or a read-only vault.
+- **Privacy.** revo-flow sends nothing off the machine, but what it injects goes to the model like any file read. Never read: `.obsidian`, `.trash`, `.git`, `node_modules`, Obsidian's templates folder, `coffreExclus` folders, notes tagged `prive` or with `revo-flow: non` in their frontmatter. Secrets (keys, tokens, JWTs, passwords, URLs with credentials, e-mail addresses) are masked on read and on write.
+- **Missing or unreadable vault.** One toast per session, the flow goes on without it.
+- **Enable it.** `/config`, `coffre`: the vault path (`~/Obsidian/Cerveau`); several vaults separated by `;`, `~` accepted.
+
+The flow report gets a "## Coffre" section (notes served, tokens injected, a link to the flow note, or why it was not written: safety net, read-only, unreadable vault, stopped flow, failed write; absent without a vault), the journal keeps `coffre: { servies, injecte, ecrite }`, and `/revo-flow doctor` a `Coffre` entry (one line per vault, then exclusions and write folder or read-only). Under Code Mode the vault goes through the same channels as the cache and the papercuts (command context, end of the agents' prompts, MCP tool); a real run in Code Mode is still to be done after publication.
+
 ## `/revo-flow doctor`
 
 Run it first on a new project. It is read-only: it shows what revo-flow detected and what it will do there, without running or changing anything.
@@ -83,6 +97,7 @@ Run it first on a new project. It is read-only: it shows what revo-flow detected
 - the project cache (file graph, feature sheets);
 - the installed agents it can offer to the orchestrator;
 - the `Web` line: dev server command and port for the web proof, where they come from, which browser tools are available, and whether `REVO_WEB_LOGIN` is set; on a mobile app, a `Mobile` line instead: framework, platforms and the devices seen (plugged-in phone, emulator, simulator);
+- the `Coffre` entry (v3.9): disabled without a vault; otherwise one line per vault (`Cerveau : 412 notes`, "not indexed yet" until the index is loaded, or "unreadable (reason)"), then `exclusions · write folder` (`écriture dans Cerveau/revo-flow/Flows`) or read-only; the vault is never read for it;
 - known pitfalls for this project.
 
 ## Commands
@@ -124,6 +139,10 @@ Set in `/config`.
 | `architecture` | on | mandatory architecture review by the verifier at the end of each verified flow (v3.2): files in the right place, project conventions, nothing redefined; the gate waits for its verdict; off makes the verifier optional again |
 | `leger` | on | light mode for small requests: a plan with a single agent (verifier aside) that declares 1 or 2 files and has no acceptance criteria runs the gate only, without the architecture review or a verifier; the plan dialog and the report say so; off keeps the architecture review on every verified flow |
 | `agents` | yes | offer your installed agents (project, personal, enabled plugins) to the orchestrator |
+| `coffre` | empty | Obsidian vault(s) revo-flow may read (v3.9): paths separated by `;`, `~/` accepted. Empty: integration off, as in 3.8.0 |
+| `coffreEcriture` | yes | revo-flow may write to the vault (one note per flow, the `noter` action); `no`: read-only. No effect without a vault |
+| `coffreDossier` | `revo-flow/Flows` | folder for flow notes, relative to the first vault; an absolute path or one leaving the vault falls back to the default |
+| `coffreExclus` | empty | vault folders (or notes) never read, relative to the vault, separated by `;`; `.obsidian`, `.trash`, `.git` and `node_modules` are always excluded |
 
 ## More
 

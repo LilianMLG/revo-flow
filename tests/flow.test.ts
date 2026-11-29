@@ -2262,6 +2262,8 @@ for (const os of OSES) {
       expect((w.states.flow as Flow).phase).toBe('done')
       expect(snapshots(w)).toEqual([])
       expect((w.store.journal as JournalEntry[])[0]).toMatchObject({ id: String(NOW), isStopped: false })
+      // Without a vault, the journal entry is the 3.8.0 one: no coffre field.
+      expect('coffre' in (w.store.journal as JournalEntry[])[0]!).toBe(false)
     })
 
     test('/revo-flow stop efface l’instantané ; un nouveau flow remplace celui de l’ancien', async ($, on) => {

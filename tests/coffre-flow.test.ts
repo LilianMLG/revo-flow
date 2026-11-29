@@ -5,7 +5,7 @@ import { expect, test } from 'claude-code/testing'
 import { COFFRE_NOTES_MAX } from '../hooks/coffre'
 import { COFFRE_TOOL } from '../hooks/coffre'
 import { CACHE_TOOL, PAPERCUT_TOOL } from '../hooks/lib'
-import { agentCoffre, chargeCoffre, chargeCoffres, coffreTool, creeCoffreEtat, horsTrajectoire, startCoffre, type CoffreCx } from '../hooks/flux/coffre-io'
+import { agentCoffre, chargeCoffre, chargeCoffres, coffreDoctor, coffreTool, creeCoffreEtat, horsTrajectoire, startCoffre, suiviDe, type CoffreCx } from '../hooks/flux/coffre-io'
 import { normalizePath, type Io } from '../hooks/cache/store'
 import type { CoffreOptions } from '../types/coffre'
 import { OSES, diskKey, native, type Os } from './helpers/os'
@@ -278,3 +278,56 @@ test('horsTrajectoire : les appels des outils cache et coffre ne comptent pas da
   expect(horsTrajectoire(PAPERCUT_TOOL)).toBe(false)
   expect(horsTrajectoire('Bash')).toBe(false)
 })
+
+const tok = (t: string) => Math.ceil(t.length / 4)
+
+for (const os of OSES) {
+  test(`suivi : le brief, les extraits et lire servent des notes ; chercher compte ses tokens ; remis à zéro au flow suivant (${os.nom})`, async () => {
+    const w = monde(os, COFFRE_TEST)
+    const [brief] = await startCoffre(w.cx, 'les policies supabase', 'f1')
+    expect(suiviDe(w.cx.coffre, 'f1').servies).toContain('Supabase')
+    expect(suiviDe(w.cx.coffre, 'f1').injecte).toBe(tok(brief!))
+    const extrait = await agentCoffre(w.cx, { tasks: [{ title: 'Relire les policies Supabase' }] }, 'Mission de API')
+    const lu = await appel(w.cx, { action: 'lire', note: 'GPS PL' })
+    await appel(w.cx, { action: 'lire', note: 'Journal' })
+    await appel(w.cx, { action: 'lire', note: 'Absente' })
+    const trouve = await appel(w.cx, { action: 'chercher', requete: 'policies' })
+    const s = suiviDe(w.cx.coffre, 'f1')
+    expect(s.servies).toContain('Router')
+    expect(s.servies).not.toContain('Journal')
+    expect(new Set(s.servies).size).toBe(s.servies.length)
+    expect(s.injecte).toBe(tok(brief!) + tok(extrait.slice(2)) + tok(lu) + tok(trouve))
+    expect(suiviDe(w.cx.coffre, 'autre')).toEqual({ servies: [], injecte: 0 })
+    await startCoffre(w.cx, 'kubernetes helm', 'f2')
+    expect(suiviDe(w.cx.coffre, 'f1')).toEqual({ servies: [], injecte: 0 })
+    const vide = monde(os, COFFRE_TEST)
+    await startCoffre(sansCoffre(vide.cx), 'supabase', 'f3')
+    expect(suiviDe(vide.cx.coffre, 'f3')).toEqual({ servies: [], injecte: 0 })
+    expect(vide.acces + vide.homes).toBe(0)
+  })
+
+  test(`coffreDoctor : sans coffre [] sans disque ; pas encore indexé, puis les notes de l'index sans relire ; introuvable, pas un dossier, chemin refusé (${os.nom})`, async () => {
+    const vide = monde(os, COFFRE_TEST)
+    expect(await coffreDoctor(sansCoffre(vide.cx))).toEqual([])
+    expect(vide.acces + vide.homes).toBe(0)
+    const w = monde(os, COFFRE_TEST)
+    expect(await coffreDoctor(w.cx)).toEqual([{ nom: 'Cerveau' }])
+    await chargeCoffres(w.cx, w.cx.opts.coffre)
+    w.lus.length = 0
+    expect(await coffreDoctor(w.cx)).toEqual([{ nom: 'Cerveau', notes: 4, tronque: false }])
+    expect(w.lus).toEqual([])
+    expect(w.toasts).toEqual([])
+    const absent = monde(os, {})
+    const [a] = await coffreDoctor(absent.cx)
+    expect(a?.nom).toBe('Cerveau')
+    expect(a?.raison).toMatch(/ENOENT/)
+    const fichier = monde(os, COFFRE_TEST)
+    fichier.cx.opts.coffre.chemins = [`${fichier.racine}/Router.md`]
+    expect((await coffreDoctor(fichier.cx))[0]?.raison).toMatch(/^pas un dossier/)
+    const perso = monde(os, COFFRE_TEST)
+    perso.cx.opts.coffre.chemins = [os.home]
+    const [p] = await coffreDoctor(perso.cx)
+    expect(typeof p?.raison).toBe('string')
+    expect(p?.notes).toBe(undefined)
+  })
+}

@@ -665,6 +665,12 @@ export function extraitAgent(trouves: CoffreTrouve[], masque: Masque, max: numbe
   return pris.length > 2 ? pris.map(p => p.texte).join('\n') : ''
 }
 
+/** Les noms des notes dont la ligne « - nom (chemin) » est dans un texte servi (brief, extrait), sans doublon. */
+export function notesServies(trouves: CoffreTrouve[], texte: string): string[] {
+  const servies = fusionne(trouves, () => true).filter(h => texte.includes(`- ${h.hit.note.nom} (${h.hit.note.chemin})`))
+  return [...new Set(servies.map(h => h.hit.note.nom))]
+}
+
 /** La réponse de chercher : CHERCHER_LIGNES notes au plus, une ligne chacune (nom, chemin, résumé, raison). */
 export function chercherTexte(trouves: CoffreTrouve[], requete: string, masque: Masque): string {
   const hits = fusionne(trouves, () => true).slice(0, CHERCHER_LIGNES)

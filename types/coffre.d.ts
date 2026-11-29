@@ -51,6 +51,32 @@ export type CoffreHit = {
   raison: string
 }
 
+/** Pourquoi la note de flow n'est pas écrite, ou « filet » : écrite sans noter, du calculé seul. */
+export type CoffreRaison = 'filet' | 'lecture-seule' | 'illisible' | 'arrete' | 'erreur'
+
+/** Ce que le coffre a fait pendant un flow : notes servies, tokens injectés, note de flow écrite ou pourquoi non ; absent sans coffre. */
+export type CoffreBilan = {
+  /** Les noms des notes servies (brief, extraits d'agents, lire), sans doublon. */
+  servies: string[]
+  /** Les tokens de tout ce que le coffre a injecté (brief, extraits, chercher, lire). */
+  injecte: number
+  /** Le chemin de la note de flow écrite ; absent si elle ne l'est pas. */
+  ecrite?: string
+  raison?: CoffreRaison
+  /** Le message d'une écriture ratée (raison erreur), masqué. */
+  erreur?: string
+}
+
+/** Un coffre vu par /revo-flow doctor : son nom, ses notes si l'index est en mémoire, ou pourquoi il est illisible. */
+export type CoffreDoctor = {
+  nom: string
+  /** Le nombre de notes de l'index gardé en mémoire ; absent : pas encore indexé. */
+  notes?: number
+  tronque?: boolean
+  /** Pourquoi le coffre est illisible (chemin refusé, introuvable, pas un dossier) ; absent s'il est lisible. */
+  raison?: string
+}
+
 export type CoffreRecherche = {
   hits: CoffreHit[]
   /** Les premières lignes utiles des notes de conventions : comment écrire dans ce coffre. */

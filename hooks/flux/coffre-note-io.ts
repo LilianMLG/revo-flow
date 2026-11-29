@@ -1,7 +1,7 @@
 // La note de flow écrite dans le coffre (v3.9, US 7), côté entrées-sorties : après la porte, dans le premier coffre, avec le hub.
 // Pas de `$` ici : register.tsx passe un CoffreNoteCx (fluxCx). Sans coffre, en lecture seule ou pour un flow arrêté : rien, sans disque.
 import type { Entry, Flow, Lead } from '../../types'
-import type { CoffreIndex, CoffreOptions } from '../../types/coffre'
+import type { CoffreBilan, CoffreIndex, CoffreOptions, CoffreRaison } from '../../types/coffre'
 import type { VerifJournal } from '../../types/verif'
 import { flowCost } from '../budget'
 import { coffreActif } from '../coffre'
@@ -11,7 +11,8 @@ import type { Papercut } from '../papercut'
 import { masqueSecrets } from '../secrets'
 import { errText } from '../util'
 import type { Gate } from '../verif/porte-base'
-import { chargeCoffres, type CoffreCx, type CoffreEtat } from './coffre-io'
+import { chargeCoffres, suiviDe, type CoffreCx, type CoffreEtat } from './coffre-io'
+import { cheminRapport } from './journal-io'
 import { flowPapercutsOf, type PapercutsEtat } from './papercuts-io'
 
 /** Ce que la note de flow demande en plus du coffre : papercuts, fiches apprises, fichiers modifiés et porte du flow. */
@@ -33,8 +34,8 @@ export function prendDeclaration(etat: CoffreEtat, flowId: string): NoteFlowDecl
   return d.declare
 }
 
-/** La note s'écrit : au moins un coffre, écriture permise, flow non arrêté. */
-const ecrit = (o: CoffreOptions, flow: Flow): boolean => coffreActif(o) && o.ecriture && !flow.isStopped
+/** Pourquoi la note ne s'écrit pas : flow arrêté ou coffre en lecture seule ; undefined si elle s'écrit. */
+const empechement = (o: CoffreOptions, flow: Flow): CoffreRaison | undefined => (flow.isStopped ? 'arrete' : o.ecriture ? undefined : 'lecture-seule')
 
 const lignePapercut = (p: Papercut): string => `${p.quoi} → ${p.obtenu}`
 
@@ -51,15 +52,18 @@ function criteresDe(g: Gate | undefined): NonNullable<NoteFlowEntree['criteres']
 }
 
 /** Ce qui est lu avant d'attendre la porte : un flow suivant peut démarrer pendant et remettre ces états à zéro. */
-type Avant = { papercuts: string[]; fichiers: string[]; fiches: string[]; gate: Gate | undefined }
+type Avant = { papercuts: string[]; fichiers: string[]; fiches: string[]; gate: Gate | undefined; notes: string[]; rapport: string | undefined }
 
-async function avantPorte(cx: CoffreNoteCx, flow: Flow): Promise<Avant> {
+async function avantPorte(cx: CoffreNoteCx, flow: Flow, notes: string[]): Promise<Avant> {
   const learned = cx.cache.learned
   return {
     papercuts: flowPapercutsOf(cx.papercuts, flow).map(lignePapercut),
     fichiers: fichiersDe(await cx.entrees()),
     fiches: learned.flowId === flow.id ? [...learned.features] : [],
     gate: cx.gate(),
+    notes,
+    // The same path writeRapport writes: the rapport waits for this note, so it cannot hand its path over.
+    rapport: cheminRapport(await cx.io.home(), flow),
   }
 }
 
@@ -77,6 +81,8 @@ function entreeNote(flow: Flow, lead: Lead, avant: Avant, verif: VerifJournal | 
     cout: euros(flowCost(flow, lead)),
     fichiers: avant.fichiers,
     papercuts: avant.papercuts,
+    notesLues: avant.notes,
+    rapport: avant.rapport,
     fiches: avant.fiches,
     ...(declare ? { declare } : {}),
   }
@@ -126,26 +132,50 @@ function signaleEcriture(cx: CoffreNoteCx, err: unknown): void {
   cx.toast(`revo-flow : note de flow non écrite dans le coffre (${masqueSecrets(errText(err))})`)
 }
 
-/**
- * La note de flow, écrite une fois le verdict de la porte connu (verifP) : celle que l'orchestrateur a déclarée avec noter, sinon le
- * filet (flow/auto, du calculé seul). Rien sans coffre, en lecture seule ou pour un flow arrêté (ni disque, ni toast) ; coffre illisible :
- * rien (le toast de lecture l'a dit). Rend le chemin écrit, ou undefined ; ne lève jamais.
- */
-export async function ecrireNoteFlow(cx: CoffreNoteCx, flow: Flow, lead: Lead, verifP: Promise<VerifJournal | undefined>): Promise<string | undefined> {
-  if (!ecrit(cx.opts.coffre, flow)) {
+type Ecriture = Pick<CoffreBilan, 'ecrite' | 'raison' | 'erreur'>
+
+/** Écrite par noter, ou par le filet (raison filet). */
+const ecriteOu = (ecrite: string, declare: NoteFlowDeclare | undefined): Ecriture => (declare ? { ecrite } : { ecrite, raison: 'filet' })
+
+/** La note écrite dans le premier coffre lisible ; coffre illisible : la raison, sans rien écrire. */
+async function ecrisSiLisible(cx: CoffreNoteCx, flow: Flow, lead: Lead, verifP: Promise<VerifJournal | undefined>, notes: string[]): Promise<Ecriture> {
+  const avant = await avantPorte(cx, flow, notes)
+  const verif = await verifP.catch(() => undefined)
+  const gate = [cx.gate(), avant.gate].find(g => g?.flowId === flow.id)
+  const declare = prendDeclaration(cx.coffre, flow.id)
+  const [index] = await chargeCoffres(cx, cx.opts.coffre)
+  if (!index) return { raison: 'illisible' }
+  return ecriteOu(await ecrisNote(cx, index, entreeNote(flow, lead, avant, verif, gate, declare)), declare)
+}
+
+/** La note de flow si elle peut s'écrire ; sinon pourquoi (la déclaration de noter est abandonnée) ; une écriture ratée est dite. */
+async function ecriture(cx: CoffreNoteCx, flow: Flow, lead: Lead, verifP: Promise<VerifJournal | undefined>, notes: string[]): Promise<Ecriture> {
+  const raison = empechement(cx.opts.coffre, flow)
+  if (raison) {
     prendDeclaration(cx.coffre, flow.id)
-    return undefined
+    return { raison }
   }
   try {
-    const avant = await avantPorte(cx, flow)
-    const verif = await verifP.catch(() => undefined)
-    const gate = [cx.gate(), avant.gate].find(g => g?.flowId === flow.id)
-    const declare = prendDeclaration(cx.coffre, flow.id)
-    const [index] = await chargeCoffres(cx, cx.opts.coffre)
-    if (!index) return undefined
-    return await ecrisNote(cx, index, entreeNote(flow, lead, avant, verif, gate, declare))
+    return await ecrisSiLisible(cx, flow, lead, verifP, notes)
   } catch (err) {
     signaleEcriture(cx, err)
-    return undefined
+    return { raison: 'erreur', erreur: masqueSecrets(errText(err)) }
   }
+}
+
+/**
+ * Le bilan du coffre pour ce flow, en fin de flow : les notes servies et les tokens injectés (lus tout de suite : un flow suivant
+ * remet le suivi à zéro), puis la note de flow, écrite une fois le verdict de la porte connu (verifP) : celle que l'orchestrateur a
+ * déclarée avec noter, sinon le filet (flow/auto, du calculé seul). En lecture seule, flow arrêté ou coffre illisible : la raison, sans
+ * écrire. Sans coffre : undefined, sans disque ni toast. Ne lève jamais.
+ */
+export async function finCoffre(cx: CoffreNoteCx, flow: Flow, lead: Lead, verifP: Promise<VerifJournal | undefined>): Promise<CoffreBilan | undefined> {
+  if (!coffreActif(cx.opts.coffre)) return undefined
+  const suivi = suiviDe(cx.coffre, flow.id)
+  return { ...suivi, ...(await ecriture(cx, flow, lead, verifP, suivi.servies)) }
+}
+
+/** La note de flow seule (finCoffre) : le chemin écrit, ou undefined. */
+export async function ecrireNoteFlow(cx: CoffreNoteCx, flow: Flow, lead: Lead, verifP: Promise<VerifJournal | undefined>): Promise<string | undefined> {
+  return (await finCoffre(cx, flow, lead, verifP))?.ecrite
 }

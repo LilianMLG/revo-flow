@@ -3,7 +3,7 @@
 // Du texte aligné comme la maquette, pas de Markdown.
 import type { AgentDef } from '../types/agents'
 import type { CacheStats } from '../types/cache'
-import type { CoffreOptions } from '../types/coffre'
+import type { CoffreDoctor, CoffreOptions } from '../types/coffre'
 import type { ProjetVerif, VerifCommande, VerifMode, VerifOutil } from '../types/verif'
 import { CRAP_SEUIL } from './verif/crap'
 import { commandLabel } from './verif/detect'
@@ -16,6 +16,9 @@ import { commandeText, type WebDispo } from './verif/web'
 const TITRE = 13
 /** Au plus tant de manifestes cités après la stack. */
 const MANIFESTES_MAX = 5
+
+/** Les options du coffre et, si collecté, l'état de chaque coffre : notes de l'index en mémoire, pas encore indexé, ou illisible. */
+export type DoctorCoffre = CoffreOptions & { etats?: CoffreDoctor[] }
 
 /** Les entrées de doctorText : tout ce que la commande a collecté, sans rien lancer de ce que la porte lance. */
 export type DoctorInput = {
@@ -38,8 +41,8 @@ export type DoctorInput = {
   crap: boolean
   cache: boolean
   agentsActif: boolean
-  /** Les options du coffre Obsidian (v3.9) ; absent ou sans chemin = « désactivé ». */
-  coffre?: CoffreOptions
+  /** Les options du coffre Obsidian (v3.9) et l'état de chaque coffre (coffreDoctor) ; absent ou sans chemin = « désactivé ». */
+  coffre?: DoctorCoffre
   /** computeStats du graphe ; null = pas de graphe. */
   stats: CacheStats | null
   /** Flows au journal du graphe (graph.journal). */
@@ -185,9 +188,28 @@ function cacheLine(input: DoctorInput): string {
 /** Le nom du dossier d'un chemin de coffre (« ~/Obsidian/Cerveau » → « Cerveau »), sans lire le disque. */
 const nomCoffre = (chemin: string): string => chemin.split(/[\\/]/).filter(Boolean).pop() ?? chemin
 
-/** La rubrique Coffre (v3.9) : désactivé sans chemin, sinon les coffres et le mode d'écriture. Aucune lecture disque. */
-export function coffreLines(c: CoffreOptions | undefined): string[] {
-  return [ligne('Coffre', c && c.chemins.length ? coffreDetail(c) : 'désactivé')]
+/**
+ * La rubrique Coffre (v3.9) : désactivé sans chemin ; avec l'état des coffres, une ligne par coffre (notes, pas encore indexé ou
+ * illisible et pourquoi) puis les dossiers exclus et le dossier d'écriture ; sans, les noms et le mode d'écriture. Aucune lecture disque.
+ */
+export function coffreLines(c: DoctorCoffre | undefined): string[] {
+  if (!c?.chemins.length) return [ligne('Coffre', 'désactivé')]
+  if (!c.etats?.length) return [ligne('Coffre', coffreDetail(c))]
+  const [premier, ...autres] = c.etats.map(etatCoffre)
+  return [ligne('Coffre', premier!), ...autres.map(suite), suite(reglagesCoffre(c))]
+}
+
+/** Les notes de l'index en mémoire (partiel s'il a été coupé), ou pas encore indexé : doctor ne parcourt pas le coffre. */
+const notesCoffre = (e: CoffreDoctor): string =>
+  e.notes === undefined ? 'pas encore indexé (il le sera au prochain /revo-flow)' : `${plural(e.notes, 'note')}${e.tronque ? ', index partiel' : ''}`
+
+/** « Cerveau : 412 notes », ou « Veille : illisible (pourquoi) ». */
+const etatCoffre = (e: CoffreDoctor): string => `${e.nom} : ${e.raison ? `illisible (${e.raison})` : notesCoffre(e)}`
+
+/** Les dossiers exclus, puis le dossier des notes de flow dans le premier coffre, ou lecture seule. */
+function reglagesCoffre(c: CoffreOptions): string {
+  const exclus = c.exclus.length ? `exclus : ${c.exclus.join(', ')}` : 'aucun dossier exclu'
+  return `${exclus} · ${c.ecriture ? `écriture dans ${nomCoffre(c.chemins[0]!)}/${c.dossier}` : 'lecture seule'}`
 }
 
 /** Les coffres par leur nom de dossier, puis écriture dans le dossier des notes de flow ou lecture seule. */
