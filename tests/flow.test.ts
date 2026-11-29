@@ -115,7 +115,9 @@ function world(on: On, os: Os = WINDOWS, store: Record<string, unknown> = {}) {
     if (e.argv.includes('tsc')) return { value: { ...verifRun.tsc, isStdoutTruncated: false, isStderrTruncated: false } }
     return out('feat/promo\n')
   })
-  on('fs.stat', () => ({ value: { realPath: rootOf(os), kind: 'directory' } }) as never)
+  // fs.stat : ce que le test met dans `stats` (par clé diskKey), sinon la racine du projet.
+  const stats: Record<string, unknown> = {}
+  on('fs.stat', (_$, e) => ({ value: stats[diskKey(e.path)] ?? { realPath: rootOf(os), kind: 'directory' } }) as never)
   // Les dossiers listés (fs.list), par clé diskKey : vides sauf ceux que le test remplit (agents installés).
   const lists: Record<string, { name: string; kind: string }[]> = {}
   on('fs.list', (_$, e) => (accessed.push(`list ${diskKey(e.path)}`), { value: lists[diskKey(e.path)] ?? [] }) as never)
@@ -245,6 +247,7 @@ function world(on: On, os: Os = WINDOWS, store: Record<string, unknown> = {}) {
     prompts,
     spawned,
     lists,
+    stats,
     status,
     ctl,
     asked,
@@ -1016,6 +1019,71 @@ for (const [nom, options] of [['option absente', {}], ['coffre ""', { coffre: ''
   })
 }
 
+// ── Coffre Obsidian (v3.9) : brief, extrait par agent, outil ─────────────
+
+const VAULT = native(WINDOWS, 'Obsidian', 'Cerveau')
+const COFFRE = 'mcp__revo-flow__coffre'
+const NOTES_COFFRE: Record<string, string> = {
+  'Panier.md': '---\ndescription: Le panier et ses codes promo.\n---\nLe panier valide les codes promo côté API.',
+  'Cuisine.md': 'Une tarte aux pommes.',
+}
+
+/** Le monde de test, avec un coffre sur le disque en mémoire et un papercut connu du projet (signalé hors flow). */
+async function mondeCoffre($: Engine, on: On) {
+  const w = world(on)
+  w.stats[diskKey(VAULT)] = { kind: 'dir', size: 0, mtimeMs: 0, isLink: false }
+  w.lists[diskKey(VAULT)] = Object.entries(NOTES_COFFRE).map(([name, t]) => ({ name, kind: 'file', size: t.length, mtimeMs: 1, isLink: false }))
+  for (const [nom, t] of Object.entries(NOTES_COFFRE)) w.disk[diskKey(`${VAULT}\\${nom}`)] = t
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'mcp__revo-flow__papercut', quoi: 'Lancer le lint', obtenu: 'Option inconnue' } as never)
+  return w
+}
+
+/** Ce que voit le modèle d'un flow lancé : le context de /revo-flow et le prompt du premier agent. */
+async function vuDuModele($: Engine, w: ReturnType<typeof world>) {
+  const r = await launch($, w)
+  await $.tool.call({ tool: 'mcp__revo-flow__plan', ...PLAN } as never)
+  await spawn($, 'Front panier')
+  return { context: [...(r.context ?? [])], prompt: w.prompts[0]! }
+}
+
+const estBlocCoffre = (s: string) => /^# Coffre « /.test(s)
+/** Le flow vu avec un coffre : le test suivant compare le sien, sans coffre, à ceci moins le bloc et l'extrait du coffre. */
+let vuAvecCoffre: { context: string[]; prompt: string } | undefined
+
+test('coffre : bloc « Coffre » juste avant les papercuts, outil coffre enregistré, extrait dans le prompt de l’agent après celui du cache', { options: { coffre: VAULT } }, async ($, on) => {
+  const w = await mondeCoffre($, on)
+  // Hors flow, l'outil répond déjà.
+  expect(JSON.stringify(await $.tool.call({ tool: COFFRE, action: 'lire', note: 'Panier' } as never))).toMatch(/partie 1 sur 1/)
+  const vu = await vuDuModele($, w)
+  expect(w.registered).toContain('coffre')
+  const i = vu.context.findIndex(estBlocCoffre)
+  const p = vu.context.findIndex(s => /Papercuts connus du projet/.test(s))
+  expect(i).toBeGreaterThan(0)
+  expect(p).toBe(i + 1)
+  expect(vu.context[i]).toMatch(/^- Panier \(Panier\.md\)/m)
+  expect(vu.context[i]).not.toMatch(/Cuisine/)
+  expect(vu.context[i]).toMatch(/action noter/)
+  expect(vu.prompt).toMatch(/# Coffre « Cerveau » : notes liées à ta mission[\s\S]*- Panier \(Panier\.md\)/)
+  expect(vu.prompt.indexOf('# Coffre « Cerveau »')).toBeLessThan(vu.prompt.indexOf('Papercuts connus du projet'))
+  expect(JSON.stringify(await $.tool.call({ tool: COFFRE, action: 'chercher', requete: 'tarte' } as never))).toMatch(/Cuisine/)
+  vuAvecCoffre = vu
+})
+
+test('coffre vide : le context de /revo-flow et le prompt des agents sont strictement ceux de la 3.8.0, sans outil coffre', async ($, on) => {
+  const w = await mondeCoffre($, on)
+  const vu = await vuDuModele($, w)
+  expect(w.registered).not.toContain('coffre')
+  expect(vu.context.some(estBlocCoffre)).toBe(false)
+  expect(vu.prompt).not.toMatch(/Coffre|Obsidian|mcp__revo-flow__coffre/)
+  expect(w.accessed.join('\n')).not.toMatch(/Obsidian/)
+  // Joué après le précédent : même tableau, dans le même ordre, une fois retirés le bloc et l'extrait du coffre.
+  if (vuAvecCoffre) {
+    expect(vu.context).toEqual(vuAvecCoffre.context.filter(s => !estBlocCoffre(s)))
+    expect(vu.prompt).toBe(vuAvecCoffre.prompt.replace(/\n\n# Coffre « Cerveau » : notes liées à ta mission[\s\S]*?action lire \(note : nom ou chemin\)\./, ''))
+  }
+})
+
 test('/revo-flow cache clear sans graphe : réponse propre, rien supprimé', async ($, on) => {
   const w = world(on)
   expect(await run($, 'cache clear')).toMatch(/aucun graphe pour ui-vel, rien à supprimer/)
@@ -1276,6 +1344,30 @@ for (const os of [WINDOWS, MACOS]) {
       const fc = w.states.flowCache as { servis: { p: string; par: string }[]; injecte: number }
       expect(fc.servis.filter(h => h.par === 'front-panier').map(h => h.p)).toEqual(['components/Basket.vue'])
       expect(fc.injecte).toBeGreaterThan(before)
+    })
+
+    test('coffre et cache : dans le prompt d’un agent, l’extrait du coffre vient après celui du cache et avant les papercuts', { options: { coffre: native(os, 'Obsidian', 'Cerveau') } }, async ($, on) => {
+      const w = world(on, os)
+      seedProject(w, os)
+      const vault = native(os, 'Obsidian', 'Cerveau')
+      w.stats[diskKey(vault)] = { kind: 'dir', size: 0, mtimeMs: 0, isLink: false }
+      w.lists[diskKey(vault)] = Object.entries(NOTES_COFFRE).map(([name, t]) => ({ name, kind: 'file', size: t.length, mtimeMs: 1, isLink: false }))
+      for (const [nom, t] of Object.entries(NOTES_COFFRE)) w.disk[diskKey(`${vault}${os.sep}${nom}`)] = t
+      await $.tool.call({ tool: 'mcp__revo-flow__papercut', quoi: 'Lancer le lint', obtenu: 'Option inconnue' } as never)
+      await cacheCall($, { action: 'apprendre', feature: 'panier', titre: 'Panier et code promo', alias: ['panier', 'code promo'], resume: 'Le panier et son code promo.', fichiers: [{ p: 'components/Basket.vue', role: 'coeur' }] })
+      w.ctl.answer = 'Utiliser'
+      await launch($, w)
+      w.ctl.answer = 'Lancer'
+      await $.tool.call({ tool: 'mcp__revo-flow__plan', ...PLAN } as never)
+      await spawn($, 'Front panier')
+      const p = w.prompts[0]!
+      const cache = p.indexOf('# Cache revo-flow — fiche « panier')
+      const coffre = p.indexOf('# Coffre « Cerveau » : notes liées à ta mission')
+      const papercuts = p.indexOf('Papercuts connus du projet')
+      expect(cache).toBeGreaterThan(0)
+      expect(coffre).toBeGreaterThan(cache)
+      expect(papercuts).toBeGreaterThan(coffre)
+      expect(p.slice(coffre, papercuts)).toMatch(/- Panier \(Panier\.md\)/)
     })
 
     test('outil cache, rafraichir : une fiche partiellement périmée est signalée, puis redevient fraîche', async ($, on) => {

@@ -107,7 +107,7 @@ import {
 } from './ui/views'
 import { brancheParDefaut, dossiersDuPush, mergeDenial, refusPrudent, type MergeContexte } from './merge'
 import { BUDGET_CHOIX, budgetAction, budgetAlert, budgetOption, budgetQuestion, budgetSegment, flowCost, raise } from './budget'
-import { coffreOptions } from './coffre'
+import { COFFRE_TOOL, coffreActif, coffreOptions } from './coffre'
 import type { CoffreOptions } from '../types/coffre'
 import { doctorText, isCodeMode, manifestsOf, pluginVersion, versionText, type DoctorInput } from './doctor'
 import { faitErreur, noteErreur, erreursDoctor, readErreurs, type Avale, type ErreurAvalee } from './erreurs'
@@ -125,6 +125,8 @@ import { livraisonDispo, livrer, type LivraisonCx } from './flux/livraison-io'
 import { JOURNAL_KEY, journalize, planBudget, writePlanFile, writeRapport, type JournalCx } from './flux/journal-io'
 import { agentPapercuts, creePapercutsEtat, papercutTool, papercutsCommand, rearmTrajectoire, startPapercuts, stewardCommand, trackTrajectoire, type PapercutsCx } from './flux/papercuts-io'
 import { offerResume, repriseConsignes, type RepriseCx } from './flux/reprise-io'
+import { agentCoffre, coffreTool, creeCoffreEtat, horsTrajectoire, startCoffre, type CoffreAppel, type CoffreCx } from './flux/coffre-io'
+import { ecrireNoteFlow, type CoffreNoteCx } from './flux/coffre-note-io'
 import { errText, relTo, text } from './util'
 
 type $ = EngineInterface
@@ -462,6 +464,33 @@ async function registerTools($: $) {
   if (opts.verif !== 'off') await registerVerifTool($)
   if (opts.verif !== 'off' && opts.mobile !== 'off') await registerMobileTool($)
   if (opts.papercuts) await registerPapercutTool($)
+  await registerCoffreTool($)
+}
+
+/** L'outil coffre (v3.9) : seulement avec au moins un chemin de coffre ; sans, les outils sont ceux de la 3.8.0. */
+async function registerCoffreTool($: $) {
+  if (!coffreActif(opts.coffre)) return
+  await $.tool.register({
+    name: 'coffre',
+    description:
+      'revo-flow : le coffre Obsidian du mainteneur (contexte humain : décisions, conventions, pièges ; pas le code). Actions : chercher (requete : mots-clés → 10 notes au plus, une ligne chacune) ; lire (note : nom ou chemin relatif au coffre → frontmatter, corps par parties de 2 000 tokens, liens et rétroliens ; partie : la suite) ; noter (orchestrateur, en fin de flow, avant de conclure : resume, fait, decisions, pieges, liens ; la note est écrite dans le coffre après la porte, avec son verdict ; un nouvel appel remplace le précédent). Chaque appel porte tout ce qu’il faut : aucun ne dépend du précédent.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['chercher', 'lire', 'noter'] },
+        requete: { type: 'string', description: 'chercher : mots-clés' },
+        note: { type: 'string', description: 'lire : nom, alias ou chemin de la note, relatif au coffre' },
+        partie: { type: 'number', description: 'lire : la partie du corps, à partir de 1 (défaut 1)' },
+        resume: { type: 'string', description: 'noter : une ou deux phrases, ce qui a changé et pourquoi' },
+        fait: { type: 'array', items: { type: 'string' }, description: 'noter : ce qui a été fait' },
+        decisions: { type: 'array', items: { type: 'string' }, description: 'noter : les décisions prises et pourquoi' },
+        pieges: { type: 'array', items: { type: 'string' }, description: 'noter : les pièges rencontrés' },
+        liens: { type: 'array', items: { type: 'string' }, description: 'noter : les notes du coffre à lier (noms)' },
+      },
+      required: ['action'],
+    },
+    isDeferred: false,
+  })
 }
 
 /** L'outil papercut (v3.7) : un agent signale ce qui le gêne, gardé par projet et rappelé aux flows suivants. */
@@ -770,6 +799,8 @@ async function finishFlow($: $) {
     closeFlowCache(fluxCx($), verifP).catch(avale('fin.cache')),
     journalize(fluxCx($), { ...flow, endedAt: now }, lead, files, verifP).catch(avale('fin.journal')),
     writeRapport(fluxCx($), { ...flow, endedAt: now }, lead, verifP, g ?? (gate?.flowId === flow.id ? gate : undefined)).catch(avale('fin.rapport')),
+    // La note de flow du coffre (v3.9) : après la porte ; rien sans coffre, en lecture seule ou pour un flow arrêté.
+    ecrireNoteFlow(fluxCx($), { ...flow, endedAt: now }, lead, verifP).catch(avale('fin.coffre')),
   ])
   // La livraison (v3.4) : un flow vérifié propose sa PR une fois le rapport écrit (il en sera la description). En fond : la
   // question et le push ne retiennent pas la fin du tour, et une porte encore en cours la déclenche quand elle conclut.
@@ -803,6 +834,8 @@ const stoppedText = (flow: Flow) => (flow.arret === 'budget' ? 'arrêté (budget
 /** L'état du cache (cache/flux.ts) et des papercuts (flux/papercuts-io.ts), tenu ici : il vit autant que ce module. */
 const cacheEtat = creeCacheEtat()
 const papercutsEtat = creePapercutsEtat()
+/** Le coffre Obsidian (v3.9) : les index gardés en mémoire et le toast d'erreur déjà montré. */
+const coffreEtat = creeCoffreEtat()
 
 /** Les accès du cache au moteur : store.ts ne reçoit jamais `$`, que le moteur ne suit pas à travers un import (sinon tout le module est refusé). */
 function ioOf($: $): Io {
@@ -1022,13 +1055,14 @@ const cacheIo = ($: $) => ({ io: ioOf($), cache: cacheEtat, now: () => $.clock.n
  * Les accès des modules du flow (cache/flux.ts, cache/commande.ts, flux/*) au moteur et à l'état de ce module, en plus de ceux de la
  * porte : comme porteCx, ces modules ne reçoivent jamais `$`. Les atoms ne se lisent et ne s'écrivent qu'ici.
  */
-function fluxCx($: $): PorteCx & CommandeCx & LivraisonCx & JournalCx & PapercutsCx & RepriseCx {
+function fluxCx($: $): PorteCx & CommandeCx & LivraisonCx & JournalCx & PapercutsCx & RepriseCx & CoffreCx & CoffreNoteCx {
   return {
     ...porteCx($),
     opts,
     io: ioOf($),
     cache: cacheEtat,
     papercuts: papercutsEtat,
+    coffre: coffreEtat,
     store: { get: key => $.store.get(key), set: (key, value) => $.store.set(key, value), delete: key => $.store.delete(key), keys: () => $.store.keys() },
     home: () => ioOf($).home(),
     leadModel: async () => (await read($, leadA)).modelId,
@@ -1947,6 +1981,8 @@ export const register: Register = (on, options) => {
     const brief = await startFlowCache(fluxCx($), String(now), args).catch(avale('cache.brief'))
     // Les papercuts connus du projet (v3.7), 5 au plus, avec le brief du cache ; le compte du panneau repart de zéro pour ce flow.
     const papercutsNote = await startPapercuts(fluxCx($), String(now)).catch(avale('papercuts.depart'))
+    // Le coffre Obsidian (v3.9) : [] sans coffre ; son bloc va entre le brief du cache et les papercuts.
+    const coffreNote = await startCoffre(fluxCx($), args)
     // Les commandes de vérification du projet (confirmées une fois), puis la base de référence en fond ; jamais bloquant.
     const verifNote = await startVerif(porteCx($), String(now)).catch(avale('porte.depart'))
     // Les agents installés (option agents) : leur bloc suit le rôle d'orchestrateur, qui les propose à l'étape « Équipe ».
@@ -1961,6 +1997,7 @@ export const register: Register = (on, options) => {
         leadBrief(opts.cache, opts.verif !== 'off', opts.crap, agentsInstalles.length > 0, opts.architecture && hasVerifier, opts.leger),
         ...(agentsNote ? [agentsNote] : []),
         ...(brief ? [brief] : []),
+        ...coffreNote,
         ...(papercutsNote ? [papercutsNote] : []),
         ...(verifNote ? [verifNote] : []),
       ],
@@ -2206,7 +2243,9 @@ export const register: Register = (on, options) => {
     const verifier = isVerifier(a) ? await verifierBrief(porteCx($)).catch(avale('porte.brief')) : undefined
     // Les papercuts connus du projet (v3.7), 3 au plus, à la fin du prompt.
     const papercuts = await agentPapercuts(fluxCx($))
-    const prompt = `${e.prompt}\n\n${agentBrief(a, await agentCacheMode(fluxCx($)), others, isVerifOn, opts.crap, opts.papercuts)}${failedNote}${tester}${verifier ? `\n\n${verifier}` : ''}${extract ? `\n\n${extract.text}` : ''}${papercuts ? `\n\n${papercuts}` : ''}`
+    // Les notes du coffre que la mission cite (v3.9), après l'extrait du cache : '' sans coffre.
+    const coffre = await agentCoffre(fluxCx($), a, e.prompt)
+    const prompt = `${e.prompt}\n\n${agentBrief(a, await agentCacheMode(fluxCx($)), others, isVerifOn, opts.crap, opts.papercuts)}${failedNote}${tester}${verifier ? `\n\n${verifier}` : ''}${extract ? `\n\n${extract.text}` : ''}${coffre}${papercuts ? `\n\n${papercuts}` : ''}`
     const r = await next({ ...e, prompt, ...spawnType(a) })
     if (r.deny !== undefined || !r.agentId) {
       claimed.delete(a.key)
@@ -2364,6 +2403,11 @@ export const register: Register = (on, options) => {
       return { result: `revo-flow papercut : ${errText(err)}` as never }
     }
   }).catch(() => avale('hook.papercut', { result: 'revo-flow papercut : indisponible pour l’instant ; continue ta tâche.' as never })('plantage du hook, erreur non transmise'))
+
+  // L'outil coffre (v3.9) : coffreTool ne lève jamais, l'erreur est dite en texte.
+  on('tool.call', { tool: COFFRE_TOOL }, async ($, e) => ({ result: (await coffreTool(fluxCx($), e as unknown as CoffreAppel)) as never })).catch(() =>
+    avale('hook.coffre', { result: 'revo-flow coffre : indisponible pour l’instant, continue sans.' as never })('plantage du hook, erreur non transmise'),
+  )
 
   // L'outil verif : aucune exception ne remonte, l'erreur est dite en texte.
   on('tool.call', { tool: VERIF_TOOL }, async ($, e) => {
@@ -2533,7 +2577,7 @@ export const register: Register = (on, options) => {
       // idem
     }
     // La trajectoire d'un sous-agent du flow (v3.7), hors éclaireurs et hors outils de revo-flow : une série d'échecs l'alerte.
-    if (opts.papercuts && flow && who !== 'lead' && !scouts.has(e.agentId ?? '') && tool !== CACHE_TOOL) return kept(await trackTrajectoire(fluxCx($), flow, who, tool, ran, failed))
+    if (opts.papercuts && flow && who !== 'lead' && !scouts.has(e.agentId ?? '') && !horsTrajectoire(tool)) return kept(await trackTrajectoire(fluxCx($), flow, who, tool, ran, failed))
     return kept(ran)
   }).catch(($, e, next) =>
     // Un plantage du hook : l'outil passe, sauf un outil navigateur du vérificateur (la preuve web se ferme par prudence).

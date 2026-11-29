@@ -40,6 +40,8 @@ export type CoffreIndex = {
   retroliens: Record<string, string[]>
   /** Le parcours a été coupé (trop de notes ou trop long). */
   tronque: boolean
+  /** Les chemins des notes écartées par « revo-flow: non » ou le tag « prive » : l'outil répond qu'elles sont exclues, sans les lire. */
+  exclues?: string[]
 }
 
 export type CoffreHit = {

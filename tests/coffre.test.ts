@@ -1,6 +1,32 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { COFFRE_NOTES_MAX, COFFRE_NOTE_OCTETS_MAX, COFFRE_PARCOURS_MS, buildCoffreIndex, coffreOptions, dossierModeles, estExclu, noteSummary, parseNote, resoudreCoffres, searchCoffre, wikiLinks } from '../hooks/coffre'
+import {
+  BRIEF_TOKENS,
+  COFFRE_NOTES_MAX,
+  COFFRE_NOTE_OCTETS_MAX,
+  COFFRE_PARCOURS_MS,
+  EXTRAIT_TOKENS,
+  LIRE_TOKENS,
+  briefCoffre,
+  buildCoffreIndex,
+  chercherTexte,
+  coffreActif,
+  coffreOptions,
+  decoupeParties,
+  dossierModeles,
+  estExclu,
+  extraitAgent,
+  lireTexte,
+  noteExclue,
+  noteSummary,
+  parseNote,
+  resoudreCoffres,
+  searchCoffre,
+  trouveNote,
+  wikiLinks,
+  type CoffreTrouve,
+} from '../hooks/coffre'
+import { tokensOf } from '../hooks/cache/graph'
 import { normalizePath } from '../hooks/cache/store'
 import type { CoffreNote, CoffreRecherche } from '../types/coffre'
 import { OSES, WINDOWS, native } from './helpers/os'
@@ -67,6 +93,9 @@ describe('coffreOptions', () => {
     expect(COFFRE_NOTES_MAX).toBe(3000)
     expect(COFFRE_NOTE_OCTETS_MAX).toBe(256 * 1024)
     expect(COFFRE_PARCOURS_MS).toBe(2000)
+    expect(BRIEF_TOKENS).toBe(800)
+    expect(EXTRAIT_TOKENS).toBe(300)
+    expect(LIRE_TOKENS).toBe(2000)
   })
 })
 
@@ -599,5 +628,144 @@ describe('searchCoffre : conventions, hubs, épinglées', () => {
   test('l’index est réutilisable : deux recherches de suite donnent la même réponse', () => {
     const idx = index(note('Tarifs.md', 'Les tarifs.'), ...bruit(3))
     expect(searchCoffre(idx, 'tarifs')).toEqual(searchCoffre(idx, 'tarifs'))
+  })
+})
+
+// ── US 4, 5, 6 : brief, extrait, chercher et lire ───────────────────────
+
+const ident = (s: string) => s
+const MASQUE_TEST = (s: string) => s.replace(/sk-ant-\w+/g, '[masqué]')
+const trouve = (idx: ReturnType<typeof index>, demande: string, max?: number): CoffreTrouve[] => [{ index: idx, recherche: searchCoffre(idx, demande, undefined, max) }]
+
+const coffreRouter = () =>
+  index(
+    note('Projets/Router.md', '---\ndescription: GPS poids lourds et communauté de chauffeurs.\n---\n# Router\nLe GPS poids lourds. Il évite les ponts bas et les rues étroites, avec une carte Mapbox et une communauté de chauffeurs.\n\n[[Supabase]]'),
+    note('Tech/Supabase.md', 'Les règles Supabase : policies avec select, vues security_invoker. Clé sk-ant-abcdef123456.'),
+    note('Cuisine/Tarte.md', 'Une tarte aux pommes.'),
+    note('_Conventions.md', 'Écrire en français.\nUne note par décision.'),
+  )
+
+describe('briefCoffre', () => {
+  test('notes qui ressortent, conventions, consigne de fin, premier paragraphe des meilleures, masque appliqué', () => {
+    const t = briefCoffre(trouve(coffreRouter(), 'router supabase'), MASQUE_TEST)
+    const lignes = t.split('\n')
+    expect(lignes[0]).toBe('# Coffre « Coffre » (4 notes) : contexte humain (décisions, conventions), pas le code')
+    expect(lignes[1]).toBe('Conventions du coffre : Écrire en français. · Une note par décision.')
+    expect(t).toMatch(/^- Router \(Projets\/Router\.md\) : GPS poids lourds/m)
+    expect(t).toMatch(/^ {2}Le GPS poids lourds\. Il évite les ponts bas/m)
+    expect(t).not.toMatch(/Tarte/)
+    expect(t).not.toMatch(/sk-ant-abcdef/)
+    expect(t).toMatch(/\[masqué\]/)
+    expect(lignes.at(-1)).toMatch(/^Creuse avec mcp__revo-flow__coffre \(chercher, lire\)\. Avant de conclure le flow : mcp__revo-flow__coffre action noter/)
+  })
+
+  test('rien ne ressort : une seule ligne, avec l’outil et la consigne de fin', () => {
+    const t = briefCoffre(trouve(coffreRouter(), 'kubernetes'), ident)
+    expect(t.split('\n').length).toBe(1)
+    expect(t).toMatch(/^Coffre « Coffre » : rien ne ressort pour cette demande\. Creuse avec mcp__revo-flow__coffre .*action noter/)
+  })
+
+  test(`borné à ${BRIEF_TOKENS} tokens : les notes en trop tombent, en-tête et consigne restent`, () => {
+    const long = 'Mot clé pont. ' + 'x'.repeat(2000)
+    const notes = Array.from({ length: 8 }, (_, i) => note(`n${i}.md`, `---\ndescription: pont ${'d'.repeat(110)}\n---\n${long}`))
+    const t = briefCoffre(trouve(index(...notes), 'pont'), ident)
+    expect(tokensOf(t)).toBeLessThanOrEqual(BRIEF_TOKENS)
+    expect(t).toMatch(/^# Coffre/)
+    expect(t).toMatch(/action noter/)
+    const petit = briefCoffre(trouve(index(...notes), 'pont'), ident, 60)
+    expect(petit.split('\n').length).toBe(2)
+  })
+})
+
+describe('extraitAgent', () => {
+  test('la note dont la mission cite un mot, après un en-tête, masquée ; rien sinon', () => {
+    const t = extraitAgent(trouve(coffreRouter(), 'Écrire les policies Supabase', 3), MASQUE_TEST)
+    expect(t).toMatch(/^# Coffre « Coffre » : notes liées à ta mission/)
+    expect(t).toMatch(/^- Supabase \(Tech\/Supabase\.md\)/m)
+    expect(t).not.toMatch(/sk-ant-abcdef/)
+    expect(t).toMatch(/action lire/)
+    expect(extraitAgent(trouve(coffreRouter(), 'kubernetes helm', 3), ident)).toBe('')
+  })
+
+  test(`borné à ${EXTRAIT_TOKENS} tokens ; une note épinglée sans mot commun ou un simple voisin n'en est pas`, () => {
+    const notes = Array.from({ length: 3 }, (_, i) => note(`p${i}.md`, `---\ndescription: pont ${'d'.repeat(115)}\n---\npont`))
+    const t = extraitAgent(trouve(index(...notes), 'pont', 3), ident)
+    expect(tokensOf(t)).toBeLessThanOrEqual(EXTRAIT_TOKENS)
+    expect(extraitAgent(trouve(index(...notes), 'pont', 3), ident, 30)).toBe('')
+    const epingle = index(note('Toujours.md', '---\nrevo-flow: toujours\n---\nRien à voir.'), note('A.md', 'Lien [[B]]'), note('B.md', 'pont'))
+    const e = extraitAgent(trouve(epingle, 'pont', 3), ident)
+    expect(e).toMatch(/- B \(B\.md\)/)
+    expect(e).not.toMatch(/Toujours|- A /)
+  })
+})
+
+describe('chercherTexte', () => {
+  test('10 lignes au plus, une par note ; rien : une ligne qui le dit', () => {
+    const notes = Array.from({ length: 14 }, (_, i) => note(`pont ${i}.md`, 'pont'))
+    const t = chercherTexte(trouve(index(...notes), 'pont', 10), 'pont', ident)
+    expect(t.split('\n').length).toBe(10)
+    expect(t.split('\n')[0]).toMatch(/^- pont \d+ \(pont \d+\.md\) : pont · nom$/)
+    expect(chercherTexte(trouve(index(...notes), 'kubernetes'), 'kubernetes', ident)).toBe('revo-flow coffre : aucune note pour « kubernetes ».')
+  })
+})
+
+describe('lire : trouveNote, noteExclue, decoupeParties, lireTexte', () => {
+  const idx = buildCoffreIndex('Cerveau', '/c', [note('Tech/Ponts bas.md', '---\naliases: [Ponts]\n---\nVoir [[Router]].'), note('Router.md', '[[Ponts bas]]')], false, ['Perso/Journal.md'])
+
+  test('par chemin (avec ou sans .md), par nom, par alias, sans casse ni accents', () => {
+    for (const d of ['Tech/Ponts bas.md', 'tech/ponts bas', './Tech/Ponts bas.md', 'ponts BAS', 'ponts']) expect(trouveNote([idx], d)?.note.nom).toBe('Ponts bas')
+    expect(trouveNote([idx], 'Absente')).toBe(undefined)
+  })
+
+  test('exclue : revo-flow: non ou prive vue au chargement, chemin dans un dossier exclu ou de modèles', () => {
+    expect(noteExclue(idx, 'Journal', [])).toBe(true)
+    expect(noteExclue(idx, 'Perso/Journal.md', [])).toBe(true)
+    expect(noteExclue(idx, 'Archives/vieux', ['Archives'])).toBe(true)
+    expect(noteExclue(idx, 'Modèles/m.md', [], 'Modèles')).toBe(true)
+    expect(noteExclue(idx, 'Ponts bas', ['Archives'])).toBe(false)
+    expect(noteExclue(idx, 'vieux', ['Archives'])).toBe(false)
+  })
+
+  test('decoupeParties : coupe sur une fin de paragraphe, un paragraphe trop long coupé net', () => {
+    expect(decoupeParties('aaa\n\nbbb\n\nccc', 8)).toEqual(['aaa\n\nbbb', 'ccc'])
+    expect(decoupeParties('x'.repeat(10), 4)).toEqual(['xxxx', 'xxxx', 'xx'])
+    expect(decoupeParties('', 4)).toEqual([''])
+  })
+
+  test('lireTexte : frontmatter, liens et rétroliens en partie 1, suite par partie, masque, note devenue secrète', () => {
+    const n = trouveNote([idx], 'Ponts bas')!.note
+    const texte = '---\naliases: [Ponts]\ntype: decision\n---\nVoir [[Router]]. sk-ant-abcdef1234\n\n' + 'b'.repeat(30)
+    const un = lireTexte(idx, n, texte, 1, MASQUE_TEST, 10)
+    expect(un).toMatch(/^# Ponts bas \(Tech\/Ponts bas\.md\) · coffre « Cerveau » · partie 1 sur 2$/m)
+    expect(un).toMatch(/^Frontmatter :\naliases: \[Ponts\]\ntype: decision$/m)
+    expect(un).toMatch(/^Liens : Router$/m)
+    expect(un).toMatch(/^Rétroliens : Router$/m)
+    expect(un).not.toMatch(/sk-ant/)
+    expect(un).toMatch(/Suite : mcp__revo-flow__coffre action lire, note « Tech\/Ponts bas\.md », partie 2\./)
+    const deux = lireTexte(idx, n, texte, 2, MASQUE_TEST, 10)
+    expect(deux).toMatch(/partie 2 sur 2/)
+    expect(deux).not.toMatch(/Frontmatter|Suite/)
+    expect(deux).toMatch(/b{30}/)
+    expect(lireTexte(idx, n, texte, 3, ident, 10)).toBe('revo-flow coffre : « Ponts bas » n’a que 2 parties.')
+    expect(lireTexte(idx, n, '---\nrevo-flow: non\n---\nx', 1, ident)).toBe('revo-flow coffre : « Ponts bas » est exclue par les réglages.')
+    expect(lireTexte(idx, n, 'court', Number.NaN, ident)).toMatch(/partie 1 sur 1\nFrontmatter : aucun\nLiens : aucun\nRétroliens : Router\n---\ncourt$/)
+  })
+
+  test(`lireTexte au plafond par défaut : une partie de ${LIRE_TOKENS} tokens au plus, et la suite annoncée`, () => {
+    const n = trouveNote([idx], 'Ponts bas')!.note
+    const long = Array.from({ length: 20 }, (_, i) => `Paragraphe ${i} ${'mot '.repeat(250)}`).join('\n\n')
+    const r = lireTexte(idx, n, long, 1, ident)
+    const corps = r.slice(r.indexOf('\n---\n') + 5, r.indexOf('\nSuite : '))
+    expect(tokensOf(corps)).toBeLessThanOrEqual(LIRE_TOKENS)
+    expect(tokensOf(corps)).toBeGreaterThan(LIRE_TOKENS / 2)
+    expect(r).toMatch(/partie 1 sur 3/)
+    expect(r).toMatch(/Suite : mcp__revo-flow__coffre action lire, note « Tech\/Ponts bas\.md », partie 2\.$/)
+    const deux = lireTexte(idx, n, long, 2, ident)
+    expect(tokensOf(deux.slice(deux.indexOf('\n---\n') + 5, deux.indexOf('\nSuite : ')))).toBeLessThanOrEqual(LIRE_TOKENS)
+  })
+
+  test('coffreActif : au moins un chemin', () => {
+    expect(coffreActif(coffreOptions({}))).toBe(false)
+    expect(coffreActif(coffreOptions({ coffre: '/Users/x/Cerveau' }))).toBe(true)
   })
 })
