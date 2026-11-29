@@ -294,7 +294,7 @@ Claude Code a un mode expérimental, **Code Mode** (`CLAUDE_CODE_EXPERIMENTAL_CO
 
 - **Essayé sur Claude Code 2.1.332**, dans un dépôt jetable sans remote : `git push origin main` et `gh pr merge` sont refusés par la garde anti-merge sous les trois formes d'appel (`tools.Bash`, `Bash`, `` $`…` ``) ; un outil retiré à un agent (`Edit`, `Write`) n'existe pas dans son script, et le script ne peut ni importer un module ni atteindre `process`, `require`, `Bun` ou `fetch` ; un flow complet (plan, agent lancé et suivi, fichier attribué à l'agent, rapport) se déroule.
 - **Pas essayé** : un flow avec porte, tests gelés et vérificateur en Code Mode. Ils passent par le même hook que la garde anti-merge, mais ce n'est pas une preuve.
-- **Coffre Obsidian (v3.9)** : il passe par les mêmes canaux que le cache et les papercuts (le `context` de la commande, la fin du prompt des agents, l'outil MCP `coffre`). L'essai réel en Code Mode reste à faire après la publication.
+- **Coffre Obsidian (v3.9)** : il passe par les mêmes canaux que le cache et les papercuts (le `context` de la commande, la fin du prompt des agents, l'outil MCP `coffre`). Essayé sur Claude Code 2.1.332 : le brief arrive dans le contexte de la commande, et `chercher` et `lire` répondent depuis un script (`tools['mcp__revo-flow__coffre'](…)`). La note de flow écrite en Code Mode reste à confirmer.
 - **Preuve web** : d'après la documentation de Claude Code, l'extension Claude in Chrome n'est pas disponible en Code Mode ; l'option `web` à `devtools` garde le repli Chrome DevTools MCP.
 - **Reprise** : `claude --resume` et `--continue` exigent la même variable que la session d'origine.
 - **`/revo-flow doctor`** : la ligne `Code Mode` dit s'il est actif, et rappelle ces deux points quand il l'est.
