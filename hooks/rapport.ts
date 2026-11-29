@@ -3,7 +3,7 @@
 import type { ArchiView, CacheStats, Critere, CritereVerdict, Entry, Flow, Lead, MobileView, VerifErreur, VerifJournal, VerifResultat, WebView } from '../types'
 import type { CoffreBilan, CoffreRaison } from '../types/coffre'
 import { BUDGET_HONNETETE, type BudgetJournal } from './budget'
-import { MODELS, euros, fmt, fmtDuration, total } from './lib'
+import { MODELS, ecartAgentText, euros, fmt, fmtDuration, modelLabel, total } from './lib'
 import { papercutRapport, type Papercut } from './papercut'
 import { dureeText } from './verif/report'
 
@@ -153,6 +153,15 @@ function enClairSection(input: RapportInput): string[] {
   return ['## En clair', '', ...lines.map((l, i) => (i < lines.length - 1 ? `${l}  ` : l)), '']
 }
 
+/** La ligne d'écart d'un agent entre le plan et ce que ses requêtes ont porté ; rien sans écart. */
+function ecartLigne(a: Flow['agents'][number]): string[] {
+  const o = a.observe
+  if (!o) return []
+  const vu = `${modelLabel(o.modele)}${o.effort !== undefined ? ` ${o.effort}` : ''}${o.propre ? ' (effort propre)' : ''}`
+  const t = ecartAgentText(a)
+  return [`observé : ${vu}`, '', ...(t ? [`⚠ écart : ${t}`, ''] : [])]
+}
+
 /** 1. La demande et le plan : chaque agent, son modèle, son effort et ses tâches (✓ faite). */
 function planSection(flow: Flow): string[] {
   const tasks = flow.agents.reduce((n, a) => n + a.tasks.length, 0)
@@ -161,7 +170,7 @@ function planSection(flow: Flow): string[] {
   if (flow.summary) out.push(flow.summary, '')
   out.push(`**${plural(flow.agents.length, 'agent', 'agents')} · ${done}/${tasks} ${tasks > 1 ? 'tâches faites' : 'tâche faite'}**`, '')
   for (const a of flow.agents) {
-    out.push(`### ${a.name}`, '', `${MODELS[a.model].label} · effort ${a.effort} · ${a.subagentType} · ${a.status}`, '')
+    out.push(`### ${a.name}`, '', `${MODELS[a.model].label} · effort ${a.effort} · ${a.subagentType} · ${a.status}`, '', ...ecartLigne(a))
     out.push(...a.tasks.map((t, i) => `${i + 1}. ${t.status === 'completed' ? '✓' : '○'} ${t.title} \`${t.kind}\``), '')
   }
   if (!flow.agents.length) out.push('*Aucun agent dans ce plan.*', '')

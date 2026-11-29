@@ -43,6 +43,8 @@ export type FlowAgent = Activity & {
   lastAgentId?: string
   /** Le modèle réellement utilisé (identifiant complet). */
   modelId?: string
+  /** Le dernier modèle et effort vus sur une requête de l'agent (après réécriture) ; propre : il garde l'effort de son fichier d'agent. */
+  observe?: { modele: string; effort?: string; propre?: true }
   /** blocked : son tour est fini, mais il attend le travail d'un autre agent (waitingFor) ; revo-flow le relance ensuite. */
   status: 'waiting' | 'running' | 'blocked' | 'done' | 'failed'
   /**

@@ -90,6 +90,7 @@ import {
   outOfScope,
   readyAgents,
   readyText,
+  observeStep,
   type PlanInput,
   type Usage,
 } from './lib'
@@ -2161,6 +2162,7 @@ export const register: Register = (on, options) => {
             hasEndedTurn: false,
             lastActiveAt: now,
             modelId: step.model,
+            observe: observeStep(step, ownEffort(a)),
             tokens: addUsage(x.tokens, u),
             costUsd: x.costUsd + costUsd(step.model, u),
           }))

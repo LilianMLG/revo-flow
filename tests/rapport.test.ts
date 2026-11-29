@@ -5,7 +5,7 @@ import type { On } from 'claude-code'
 import { enClair, rapportMarkdown, type RapportInput } from '../hooks/rapport'
 import { cheminRapport, coffreField } from '../hooks/flux/journal-io'
 import { fmt } from '../hooks/lib'
-import type { Entry, Flow, Lead, VerifJournal, WebView } from '../types'
+import type { Entry, Flow, FlowAgent, Lead, VerifJournal, WebView } from '../types'
 import { OSES, WINDOWS, diskKey, native, type Os } from './helpers/os'
 
 const rootOf = (os: Os) => native(os, 'Documents', 'Front', 'ui-vel')
@@ -349,6 +349,16 @@ test('rapportMarkdown : rapport complet, les six sections', () => {
   expect(md).toContain('- API promo : ')
   expect(md).toContain('2 lancements')
   expect(md).toContain('8,4k tokens évités')
+})
+
+test('rapportMarkdown : l’écart entre prévu et observé d’un agent est marqué', () => {
+  const [front, api] = FLOW.agents
+  const observe = (observe: FlowAgent['observe']) => rapportMarkdown({ ...BASE, flow: { ...FLOW, agents: [{ ...front!, observe }, api!] } })
+  expect(observe({ modele: 'claude-opus-5-5', effort: 'high' })).toContain('⚠ écart : prévu Sonnet 5.5 medium, observé Opus 5.5 high')
+  expect(observe({ modele: 'claude-sonnet-5-5', effort: 'medium' })).not.toContain('⚠ écart')
+  expect(observe({ modele: 'claude-sonnet-5-5', effort: 'medium' })).toContain('observé : Sonnet 5.5 medium')
+  expect(observe({ modele: 'claude-sonnet-5-5', effort: 'low', propre: true })).toContain('observé : Sonnet 5.5 low (effort propre)')
+  expect(rapportMarkdown(BASE)).not.toContain('⚠ écart')
 })
 
 test('rapportMarkdown : sans porte, sans critères, sans fichiers ni cache, chaque section dit son absence', () => {

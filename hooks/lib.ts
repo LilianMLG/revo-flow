@@ -40,6 +40,35 @@ export function modelKey(id: string): ModelKey | undefined {
   return (['haiku', 'sonnet', 'opus'] as const).find(k => l.includes(k))
 }
 
+/** Ce qu'une requête d'un sous-agent a réellement porté : son modèle et son effort (absent sur un modèle sans effort). */
+export function observeStep(step: { model: string; effort?: unknown }, propre: boolean): NonNullable<FlowAgent['observe']> {
+  return {
+    modele: step.model,
+    ...(step.effort !== undefined ? { effort: String(step.effort) } : {}),
+    ...(propre ? { propre: true as const } : {}),
+  }
+}
+
+/** Les écarts entre le plan et le dernier observé : modèle (famille) et effort ; un effort propre ou absent n'en est pas un. */
+export function ecartsAgent(a: Pick<FlowAgent, 'model' | 'effort' | 'observe'>): { modele: boolean; effort: boolean } {
+  const o = a.observe
+  if (!o) return { modele: false, effort: false }
+  const famille = modelKey(o.modele)
+  return {
+    modele: famille !== undefined && famille !== a.model,
+    effort: !o.propre && o.effort !== undefined && o.effort !== a.effort,
+  }
+}
+
+/** « prévu Opus high, observé Sonnet medium » quand il y a un écart ; rien sinon. */
+export function ecartAgentText(a: Pick<FlowAgent, 'model' | 'effort' | 'observe'>): string | undefined {
+  const e = ecartsAgent(a)
+  const o = a.observe
+  if (!o || !(e.modele || e.effort)) return undefined
+  const vu = `${modelLabel(o.modele)}${o.effort !== undefined ? ` ${o.effort}` : ''}`
+  return `prévu ${MODELS[a.model].label} ${a.effort}, observé ${vu}`
+}
+
 // ── Le plan envoyé par l'orchestrateur ───────────────────────────────────
 
 export type PlanInput = {
