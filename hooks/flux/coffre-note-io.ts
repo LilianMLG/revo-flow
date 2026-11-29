@@ -9,7 +9,7 @@ import { HUB_FLOWS, majHubFlows, nomNoteFlow, renduNoteFlow, type LigneHub, type
 import { dayKey, euros, fmtDuration } from '../lib'
 import type { Papercut } from '../papercut'
 import { masqueSecrets } from '../secrets'
-import { errText } from '../util'
+import { errText, relTo } from '../util'
 import type { Gate } from '../verif/porte-base'
 import { chargeCoffres, suiviDe, type CoffreCx, type CoffreEtat } from './coffre-io'
 import { cheminRapport } from './journal-io'
@@ -21,6 +21,8 @@ export type CoffreNoteCx = CoffreCx & {
   cache: { learned: { flowId: string; features: string[] } }
   entrees(): Promise<Entry[]>
   gate(): Gate | undefined
+  /** La racine du dépôt du flow ; undefined hors dépôt. */
+  racineProjet(): Promise<string | undefined>
 }
 
 /** Les noms essayés au plus quand le disque a déjà le fichier que l'index ne connaissait pas. */
@@ -39,9 +41,12 @@ const empechement = (o: CoffreOptions, flow: Flow): CoffreRaison | undefined => 
 
 const lignePapercut = (p: Papercut): string => `${p.quoi} → ${p.obtenu}`
 
+/** Le chemin d'un fichier du flow relatif à la racine du dépôt (vide s'il est ailleurs) ; sans racine connue, son chemin court. */
+const relDe = (e: Entry, racine: string | undefined): string => (racine ? (relTo(racine, String(e?.path ?? '')) ?? '') : String(e?.rel ?? ''))
+
 /** Les fichiers du flow dans le dépôt, relatifs à sa racine ; ceux d'ailleurs (chemin absolu ou « .. ») sont écartés. */
-const fichiersDe = (entrees: Entry[]): string[] =>
-  entrees.map(e => String(e?.rel ?? '').replace(/\\/g, '/')).filter(rel => rel !== '' && !/^(?:\.\.(?:\/|$)|\/|[A-Za-z]:)/.test(rel))
+const fichiersDe = (entrees: Entry[], racine: string | undefined): string[] =>
+  entrees.map(e => relDe(e, racine).replace(/\\/g, '/')).filter(rel => rel !== '' && !/^(?:\.\.(?:\/|$)|\/|[A-Za-z]:)/.test(rel))
 
 /** Les critères du plan et le verdict du vérificateur pour chacun (absent : non jugé). */
 function criteresDe(g: Gate | undefined): NonNullable<NoteFlowEntree['criteres']> {
@@ -58,7 +63,7 @@ async function avantPorte(cx: CoffreNoteCx, flow: Flow, notes: string[]): Promis
   const learned = cx.cache.learned
   return {
     papercuts: flowPapercutsOf(cx.papercuts, flow).map(lignePapercut),
-    fichiers: fichiersDe(await cx.entrees()),
+    fichiers: fichiersDe(await cx.entrees(), await cx.racineProjet().catch(() => undefined)),
     fiches: learned.flowId === flow.id ? [...learned.features] : [],
     gate: cx.gate(),
     notes,

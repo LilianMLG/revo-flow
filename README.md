@@ -85,7 +85,7 @@ The cache knows the **code**; the vault holds what the code does not say: the **
 - **Missing or unreadable vault.** One toast per session, the flow goes on without it.
 - **Enable it.** `/config`, `coffre`: the vault path (`~/Obsidian/Cerveau`); several vaults separated by `;`, `~` accepted.
 
-The flow report gets a "## Coffre" section (notes served, tokens injected, a link to the flow note, or why it was not written: safety net, read-only, unreadable vault, stopped flow, failed write; absent without a vault), the journal keeps `coffre: { servies, injecte, ecrite }`, and `/revo-flow doctor` a `Coffre` entry (one line per vault, then exclusions and write folder or read-only). Under Code Mode the vault goes through the same channels as the cache and the papercuts (command context, end of the agents' prompts, MCP tool); a real run in Code Mode is still to be done after publication.
+The flow report gets a "## Coffre" section (notes served, tokens injected, a link to the flow note, or why it was not written: safety net, read-only, unreadable vault, stopped flow, failed write; absent without a vault), the journal keeps `coffre: { servies, injecte, ecrite }`, and `/revo-flow doctor` a `Coffre` entry (one line per vault, then exclusions and write folder or read-only). Under Code Mode the vault goes through the same channels as the cache and the papercuts (command context, end of the agents' prompts, MCP tool). Tried on Claude Code 2.1.332: the brief arrives in the command context, and `chercher` and `lire` answer from a script (`tools['mcp__revo-flow__coffre'](…)`); the flow note is written to `Cerveau/revo-flow/Flows/`, with the "Flows revo-flow" hub.
 
 ## `/revo-flow doctor`
 
