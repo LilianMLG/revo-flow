@@ -2,7 +2,7 @@
 // Module PUR : des textes en entrée, des valeurs en sortie ; aucun accès disque, aucun $, rien ne lève.
 // Le parcours du disque est dans hooks/flux/coffre-io.ts ; sans chemin de coffre, rien de ceci n'est appelé.
 import type { CoffreHit, CoffreIndex, CoffreNote, CoffreOptions, CoffreRecherche } from '../types/coffre'
-import { SUM_MAX, clipSum, terms } from './cache/graph'
+import { SUM_MAX, clipSum, terms, tokensOf } from './cache/graph'
 import { normalizePath } from './cache/store'
 
 /** Au plus ce nombre de notes dans l'index. */
@@ -364,12 +364,12 @@ function retroliensDe(notes: CoffreNote[]): Record<string, string[]> {
 
 /**
  * L'index d'un coffre : les notes (COFFRE_NOTES_MAX au plus, tronque est alors vrai) et les rétroliens. Les exclusions se font avant :
- * estExclu au parcours, parseNote pour « revo-flow: non » et le tag « prive ».
+ * estExclu au parcours, parseNote pour « revo-flow: non » et le tag « prive » ; les chemins de ces dernières vont dans exclues.
  */
-export function buildCoffreIndex(coffre: string, racine: string, notes: CoffreNote[], tronque: boolean): CoffreIndex {
+export function buildCoffreIndex(coffre: string, racine: string, notes: CoffreNote[], tronque: boolean, exclues: string[] = []): CoffreIndex {
   const l = Array.isArray(notes) ? notes : []
   const gardees = l.slice(0, COFFRE_NOTES_MAX)
-  return { coffre, racine, notes: gardees, retroliens: retroliensDe(gardees), tronque: Boolean(tronque) || l.length > COFFRE_NOTES_MAX }
+  return { coffre, racine, notes: gardees, retroliens: retroliensDe(gardees), tronque: Boolean(tronque) || l.length > COFFRE_NOTES_MAX, ...si(exclues.length, { exclues }) }
 }
 
 /** Les notes qui lient celle-ci (rien si elle n'en a pas, même pour un nom comme « constructor »). */
@@ -562,3 +562,206 @@ export function searchCoffre(index: CoffreIndex, demande: string, projet?: Proje
   const hits = choisis(p, index.notes, c.score, c.depuis, m).map(i => ({ note: index.notes[i]!, score: c.score[i]!, raison: raisonDe(p, index.notes, c, i) }))
   return { hits: hits.sort(parScore), conventions: conventionsDe(p, index.notes) }
 }
+
+// ── US 4, 5, 6 : ce qui est servi au modèle ──────────────────────────────
+
+/** Le nom de l'outil coffre tel que le modèle le voit. */
+export const COFFRE_TOOL = 'mcp__revo-flow__coffre'
+/** Le plafond du brief de l'orchestrateur, de l'extrait par agent et d'une lecture d'outil (tokensOf). */
+export const BRIEF_TOKENS = 800
+export const EXTRAIT_TOKENS = 300
+export const LIRE_TOKENS = 2000
+/** Les notes servies au plus par le brief, par l'extrait d'un agent et par chercher. */
+export const BRIEF_NOTES = 6
+export const EXTRAIT_NOTES = 3
+export const CHERCHER_LIGNES = 10
+/** Le premier paragraphe est joint pour les meilleures notes du brief, coupé à ce nombre de caractères (≈ 150 tokens). */
+const PARAS_BRIEF = 2
+const PARA_MAX = 600
+const CONVENTIONS_MAX = 600
+
+/** Ce qui retire les secrets d'un texte avant qu'il parte au modèle. */
+export type Masque = (s: string) => string
+/** Un coffre et ce que la recherche y a trouvé. */
+export type CoffreTrouve = { index: CoffreIndex; recherche: CoffreRecherche }
+
+/** L'intégration est allumée : au moins un chemin de coffre dans les options. */
+export const coffreActif = (o: CoffreOptions | undefined): boolean => (o?.chemins.length ?? 0) > 0
+
+const CONSIGNE = `Creuse avec ${COFFRE_TOOL} (chercher, lire). Avant de conclure le flow : ${COFFRE_TOOL} action noter (fait, décisions, pièges).`
+const nomsDe = (trouves: CoffreTrouve[]): string => trouves.map(t => `« ${t.index.coffre} »`).join(', ')
+const notesDe = (n: number): string => `${n} note${n > 1 ? 's' : ''}`
+
+/** Les hits de tous les coffres, du meilleur score au moins bon, avec leur coffre. */
+function fusionne(trouves: CoffreTrouve[], garde: (h: CoffreHit) => boolean): { index: CoffreIndex; hit: CoffreHit }[] {
+  const tous = trouves.flatMap(t => t.recherche.hits.filter(garde).map(hit => ({ index: t.index, hit })))
+  return tous.sort((a, b) => b.hit.score - a.hit.score || cmp(a.hit.note.chemin, b.hit.note.chemin))
+}
+
+/** Un morceau de texte servi : ordre = sa place dans le texte, prio = l'ordre dans lequel il entre dans le budget (0 : toujours). */
+type Piece = { ordre: number; prio: number; texte: string }
+
+/** Les morceaux qui tiennent dans max tokens, pris par priorité, rendus dans leur ordre. */
+function borne(pieces: Piece[], max: number): Piece[] {
+  let reste = max
+  const pris: Piece[] = []
+  for (const p of [...pieces].sort((a, b) => a.prio - b.prio || a.ordre - b.ordre)) {
+    const cout = tokensOf(p.texte + '\n')
+    if (p.prio > 0 && cout > reste) continue
+    reste -= cout
+    pris.push(p)
+  }
+  return pris.sort((a, b) => a.ordre - b.ordre)
+}
+
+const ligneNote = (n: CoffreNote, masque: Masque, raison?: string): string => `- ${n.nom} (${n.chemin}) : ${masque(n.resume)}${raison ? ` · ${raison}` : ''}`
+
+/** Le premier paragraphe utile d'une note, sans mise en forme ; vide s'il ne dit rien de plus que le résumé. */
+function paragraphe(n: CoffreNote): string {
+  const p = clipSum(nettoie(premierPara(sansCode(n.corps))), PARA_MAX)
+  return p.length > n.resume.length ? p : ''
+}
+
+/** Les morceaux d'un coffre pour le brief : en-tête et conventions. */
+function piecesCoffre(t: CoffreTrouve, k: number, masque: Masque): Piece[] {
+  const i = t.index
+  const tete = `# Coffre « ${i.coffre} » (${notesDe(i.notes.length)}${i.tronque ? ', index partiel' : ''}) : contexte humain (décisions, conventions), pas le code`
+  const conv = t.recherche.conventions.length ? [{ ordre: k * 1000 + 1, prio: 1, texte: clipSum(`Conventions du coffre : ${masque(t.recherche.conventions.join(' · '))}`, CONVENTIONS_MAX) }] : []
+  return [{ ordre: k * 1000, prio: 0, texte: tete }, ...conv]
+}
+
+/**
+ * Le bloc « Coffre » du brief de l'orchestrateur, BRIEF_TOKENS au plus : par coffre un en-tête et ses conventions, puis les notes
+ * qui ressortent (BRIEF_NOTES au plus, le premier paragraphe des deux meilleures), et la consigne de fin (coffre noter). Rien ne
+ * ressort : une seule ligne, l'outil et la consigne. Tout texte de note passe par masque.
+ */
+export function briefCoffre(trouves: CoffreTrouve[], masque: Masque, max: number = BRIEF_TOKENS): string {
+  const hits = fusionne(trouves, () => true).slice(0, BRIEF_NOTES)
+  if (hits.length === 0) return `Coffre ${nomsDe(trouves)} : rien ne ressort pour cette demande. ${CONSIGNE}`
+  const k = (i: CoffreIndex) => Math.max(0, trouves.findIndex(t => t.index === i))
+  const notes = hits.flatMap((h, r) => {
+    const base = k(h.index) * 1000 + 10 + r * 2
+    const para = r < PARAS_BRIEF ? paragraphe(h.hit.note) : ''
+    const ligne = { ordre: base, prio: 2 + r / 100, texte: ligneNote(h.hit.note, masque, h.hit.raison) }
+    return para ? [ligne, { ordre: base + 1, prio: 3 + r / 100, texte: `  ${masque(para)}` }] : [ligne]
+  })
+  const pieces = [...trouves.flatMap((t, i) => piecesCoffre(t, i, masque)), ...notes, { ordre: Number.MAX_SAFE_INTEGER, prio: 0, texte: CONSIGNE }]
+  return borne(pieces, max).map(p => p.texte).join('\n')
+}
+
+/** Un hit qui vaut pour un agent : un mot de sa mission est dans la note (ni simple voisin, ni épinglée sans mot commun). */
+const citee = (h: CoffreHit): boolean => h.score > 0 && !h.raison.startsWith('lien depuis')
+
+/**
+ * L'extrait pour la fin du prompt d'un sous-agent, EXTRAIT_TOKENS au plus : les notes (EXTRAIT_NOTES au plus) dont sa mission cite
+ * un mot ; '' si aucune ne correspond ou si rien ne tient. Tout texte de note passe par masque.
+ */
+export function extraitAgent(trouves: CoffreTrouve[], masque: Masque, max: number = EXTRAIT_TOKENS): string {
+  const hits = fusionne(trouves, citee).slice(0, EXTRAIT_NOTES)
+  if (hits.length === 0) return ''
+  const tete = { ordre: 0, prio: 0, texte: `# Coffre ${nomsDe(trouves)} : notes liées à ta mission (contexte humain, pas le code)` }
+  const pied = { ordre: 99, prio: 0, texte: `Pour la suite : ${COFFRE_TOOL} action lire (note : nom ou chemin).` }
+  const pris = borne([tete, ...hits.map((h, r) => ({ ordre: 1 + r, prio: 1 + r, texte: ligneNote(h.hit.note, masque) })), pied], max)
+  return pris.length > 2 ? pris.map(p => p.texte).join('\n') : ''
+}
+
+/** La réponse de chercher : CHERCHER_LIGNES notes au plus, une ligne chacune (nom, chemin, résumé, raison). */
+export function chercherTexte(trouves: CoffreTrouve[], requete: string, masque: Masque): string {
+  const hits = fusionne(trouves, () => true).slice(0, CHERCHER_LIGNES)
+  if (hits.length === 0) return `revo-flow coffre : aucune note pour « ${requete} ».`
+  return hits.map(h => ligneNote(h.hit.note, masque, h.hit.raison)).join('\n')
+}
+
+/** La forme de comparaison d'un chemin relatif ou d'un nom de note : « / », sans « .md », sans accents ni casse. */
+const cleNote = (s: string): string => cle(normalizePath(String(s ?? '')).replace(/^\.?\//, '').replace(/\.md$/i, ''))
+
+/** La note demandée (nom, alias ou chemin relatif, avec ou sans .md) dans les coffres ; undefined si aucune ne correspond. */
+export function trouveNote(indexes: CoffreIndex[], demande: string): { index: CoffreIndex; note: CoffreNote } | undefined {
+  const k = cleNote(demande)
+  const tests = [(n: CoffreNote) => cleNote(n.chemin) === k, (n: CoffreNote) => cle(n.nom) === k, (n: CoffreNote) => n.aliases.some(a => cle(a) === k)]
+  for (const t of tests) {
+    for (const index of indexes) {
+      const note = index.notes.find(t)
+      if (note) return { index, note }
+    }
+  }
+  return undefined
+}
+
+/**
+ * La note demandée est exclue par les réglages : « revo-flow: non » ou tag « prive » vus au chargement (par nom ou chemin), ou un
+ * chemin dans un dossier exclu. Une note d'un dossier exclu demandée par son seul nom n'est pas reconnue : elle n'a jamais été lue.
+ */
+export function noteExclue(index: CoffreIndex, demande: string, exclus: string[], modeles?: string): boolean {
+  return vueExclue(index, cleNote(demande)) || dansDossierExclu(demande, exclus, modeles)
+}
+
+/** Une note écartée au chargement (« revo-flow: non », tag « prive ») porte ce chemin ou ce nom. */
+const vueExclue = (index: CoffreIndex, k: string): boolean => (index.exclues ?? []).some(rel => cleNote(rel) === k || cle(nomDeFichier(rel)) === k)
+
+const avecMd = (rel: string): string => (/\.md$/i.test(rel) ? rel : `${rel}.md`)
+
+/** Un chemin (avec au moins un dossier) qui tombe dans un dossier exclu ou dans celui des modèles. */
+function dansDossierExclu(demande: string, exclus: string[], modeles?: string): boolean {
+  const rel = normalizePath(String(demande ?? '')).replace(/^\.?\//, '')
+  return rel.includes('/') && estExclu(avecMd(rel), exclus, modeles)
+}
+
+/** Une partie : un paragraphe trop long pour max caractères est coupé net. */
+const morceaux = (p: string, max: number): string[] => (p.length <= max ? [p] : Array.from({ length: Math.ceil(p.length / max) }, (_, i) => p.slice(i * max, (i + 1) * max)))
+
+/** Le corps en parties de max caractères au plus, coupées sur une fin de paragraphe ; au moins une partie. */
+export function decoupeParties(corps: string, max: number): string[] {
+  const parties: string[] = []
+  let cur = ''
+  for (const p of String(corps ?? '').split(/\n{2,}/).flatMap(x => morceaux(x, max))) {
+    const joint = cur === '' ? p : `${cur}\n\n${p}`
+    if (joint.length <= max) cur = joint
+    else {
+      parties.push(cur)
+      cur = p
+    }
+  }
+  parties.push(cur)
+  return parties
+}
+
+/** L'en-tête de la première partie : frontmatter, liens sortants et rétroliens. */
+function enTeteLecture(index: CoffreIndex, note: CoffreNote, front: string, masque: Masque): string[] {
+  const liste = (l: string[]) => (l.length ? l.join(', ') : 'aucun')
+  return [
+    ...(front.trim() ? ['Frontmatter :', masque(front.trim())] : ['Frontmatter : aucun']),
+    `Liens : ${liste(note.liens)}`,
+    `Rétroliens : ${liste(retros(index, note.nom))}`,
+  ]
+}
+
+/**
+ * La réponse de lire pour le texte de la note relu sur le disque : en partie 1 le frontmatter, les liens et les rétroliens, puis le
+ * corps par parties de max tokens (coupées sur une fin de paragraphe), et comment demander la suite. Note devenue secrète : exclue.
+ * Chaque appel porte tout ce qu'il faut (note, partie) : aucune réponse ne dépend d'un appel précédent.
+ */
+export function lireTexte(index: CoffreIndex, note: CoffreNote, texte: string, partie: number, masque: Masque, max: number = LIRE_TOKENS): string {
+  const relue = parseNote(note.chemin, texte)
+  if (!relue) return `revo-flow coffre : « ${note.nom} » est exclue par les réglages.`
+  const parties = decoupeParties(masque(relue.corps), max * 4)
+  const n = numeroPartie(partie)
+  if (n > parties.length) return `revo-flow coffre : « ${relue.nom} » n’a que ${nombreParties(parties.length)}.`
+  const tete = teteLecture(index, relue, n, parties.length, () => enTeteLecture(index, relue, coupeFront(texte).brut, masque))
+  return [...tete, '---', parties[n - 1]!, ...suiteLecture(relue, n, parties.length)].join('\n')
+}
+
+/** La partie demandée : un entier à partir de 1 ; autre chose : 1. */
+const numeroPartie = (partie: number): number => (Number.isFinite(partie) && partie >= 1 ? Math.floor(partie) : 1)
+
+const nombreParties = (n: number): string => `${n} partie${n > 1 ? 's' : ''}`
+
+/** Le titre d'une partie, suivi en partie 1 de l'en-tête (frontmatter, liens, rétroliens). */
+function teteLecture(index: CoffreIndex, note: CoffreNote, n: number, total: number, enTete: () => string[]): string[] {
+  const titre = `# ${note.nom} (${note.chemin}) · coffre « ${index.coffre} » · partie ${n} sur ${total}`
+  return n === 1 ? [titre, ...enTete()] : [titre]
+}
+
+/** Comment demander la partie suivante ; rien après la dernière. */
+const suiteLecture = (note: CoffreNote, n: number, total: number): string[] =>
+  n < total ? [`Suite : ${COFFRE_TOOL} action lire, note « ${note.chemin} », partie ${n + 1}.`] : []

@@ -3,9 +3,36 @@
 // rien de ceci ne touche le disque ni ne montre quoi que ce soit : revo-flow se comporte comme en 3.8.0.
 import type { EngineInterface } from 'claude-code'
 
+import type { Flow } from '../../types'
 import type { CoffreIndex, CoffreNote, CoffreOptions } from '../../types/coffre'
-import { COFFRE_NOTES_MAX, COFFRE_NOTE_OCTETS_MAX, COFFRE_PARCOURS_MS, buildCoffreIndex, dossierModeles, estExclu, parseNote, resoudreCoffres } from '../coffre'
+import {
+  BRIEF_NOTES,
+  CHERCHER_LIGNES,
+  COFFRE_NOTES_MAX,
+  COFFRE_NOTE_OCTETS_MAX,
+  COFFRE_PARCOURS_MS,
+  COFFRE_TOOL,
+  EXTRAIT_NOTES,
+  briefCoffre,
+  buildCoffreIndex,
+  chercherTexte,
+  coffreActif,
+  dossierModeles,
+  estExclu,
+  extraitAgent,
+  lireTexte,
+  noteExclue,
+  parseNote,
+  resoudreCoffres,
+  searchCoffre,
+  trouveNote,
+  type CoffreTrouve,
+} from '../coffre'
+import { lisNoter, type NoteFlowDeclare } from '../coffre-note'
+import { masqueSecrets } from '../secrets'
 import type { Avale } from '../erreurs'
+import { CACHE_TOOL } from '../lib'
+import { errText } from '../util'
 import { normalizePath, type Io } from '../cache/store'
 
 type $ = EngineInterface
@@ -16,8 +43,16 @@ const LOT = 20
 /** L'index d'un coffre gardé en mémoire, avec ce qui dit qu'il est encore juste. */
 type Memo = { signature: string; index: CoffreIndex }
 
-/** Ce que le coffre garde entre deux appels, tenu par register.tsx : les index par racine, et le toast d'erreur déjà montré. */
-export type CoffreEtat = { index: Map<string, Memo>; toastMontre: boolean }
+/**
+ * Ce que le coffre garde entre deux appels, tenu par register.tsx : les index par racine, le toast de lecture déjà montré, celui
+ * d'écriture, et la déclaration de noter du flow en cours (retirée quand sa note est écrite ou abandonnée).
+ */
+export type CoffreEtat = {
+  index: Map<string, Memo>
+  toastMontre: boolean
+  toastEcriture?: boolean
+  declaration?: { flowId: string; declare: NoteFlowDeclare }
+}
 
 export const creeCoffreEtat = (): CoffreEtat => ({ index: new Map(), toastMontre: false })
 
@@ -25,6 +60,11 @@ export const creeCoffreEtat = (): CoffreEtat => ({ index: new Map(), toastMontre
 export type CoffreCx = {
   coffre: CoffreEtat
   io: Io
+  opts: { coffre: CoffreOptions }
+  /** Le nom du projet courant : la recherche double ses notes. */
+  project(): Promise<string>
+  /** Le flow courant : noter ne vaut que pendant un flow. */
+  flow(): Promise<Flow | null>
   toast: $['ui']['toast']
   /** Garde la trace d'une erreur avalée par un `.catch` (doctor la montre) ; rend undefined, ou le repli. */
   avale: Avale
@@ -91,21 +131,24 @@ async function parcours(cx: CoffreCx, racine: string, exclus: string[], modeles:
 /** Ce qui change quand une note change : le nombre de notes et la date de modification la plus récente. */
 const signatureDe = (fichiers: Fichier[]): string => `${fichiers.length}:${fichiers.reduce((m, f) => Math.max(m, f.mtimeMs), 0)}`
 
-/** Une note lue et analysée ; undefined si elle est illisible, trop grosse ou écartée (revo-flow: non, tag prive). */
-async function lisNote(cx: CoffreCx, racine: string, f: Fichier): Promise<CoffreNote | undefined> {
+/** Une note lue et analysée ; « exclue » si revo-flow: non ou tag prive ; undefined si elle est illisible ou trop grosse. */
+async function lisNote(cx: CoffreCx, racine: string, f: Fichier): Promise<CoffreNote | 'exclue' | undefined> {
   const texte = await cx.io.fs.read(`${racine}/${f.rel}`).catch(cx.avale('coffre.lecture'))
-  return typeof texte === 'string' && texte.length <= COFFRE_NOTE_OCTETS_MAX ? parseNote(f.rel, texte) : undefined
+  if (typeof texte !== 'string' || texte.length > COFFRE_NOTE_OCTETS_MAX) return undefined
+  return parseNote(f.rel, texte) ?? 'exclue'
 }
 
 /** Les notes des fichiers, lues par lots ; la lecture s'arrête à l'échéance (coupe devient vrai). */
-async function lisNotes(cx: CoffreCx, racine: string, fichiers: Fichier[], echeance: number): Promise<{ notes: CoffreNote[]; coupe: boolean }> {
+async function lisNotes(cx: CoffreCx, racine: string, fichiers: Fichier[], echeance: number): Promise<{ notes: CoffreNote[]; exclues: string[]; coupe: boolean }> {
   const notes: CoffreNote[] = []
+  const exclues: string[] = []
   for (let i = 0; i < fichiers.length; i += LOT) {
-    if ((await cx.io.now()) > echeance) return { notes, coupe: true }
-    const lot = await Promise.all(fichiers.slice(i, i + LOT).map(f => lisNote(cx, racine, f)))
-    for (const n of lot) if (n) notes.push(n)
+    if ((await cx.io.now()) > echeance) return { notes, exclues, coupe: true }
+    const lot = fichiers.slice(i, i + LOT)
+    const lues = await Promise.all(lot.map(f => lisNote(cx, racine, f)))
+    lues.forEach((n, j) => (n === 'exclue' ? exclues.push(lot[j]!.rel) : n && notes.push(n)))
   }
-  return { notes, coupe: false }
+  return { notes, exclues, coupe: false }
 }
 
 /** Le dossier des modèles d'Obsidian, lu dans .obsidian/templates.json ; undefined s'il n'y en a pas. */
@@ -125,11 +168,20 @@ async function construit(cx: CoffreCx, racine: string, exclus: string[]): Promis
   const p = await parcours(cx, racine, exclus, await modelesDe(cx, racine), echeance)
   p.fichiers.sort(parChemin)
   const signature = signatureDe(p.fichiers)
-  const memo = cx.coffre.index.get(racine)
-  if (!p.coupe && memo?.signature === signature) return memo.index
+  const valide = memoValide(cx.coffre.index.get(racine), p, signature)
+  if (valide) return valide
+  return await indexe(cx, racine, p, signature, echeance)
+}
+
+/** L'index gardé s'il est encore juste : parcours complet et même signature ; undefined sinon. */
+const memoValide = (memo: Memo | undefined, p: Parcours, signature: string): CoffreIndex | undefined =>
+  !p.coupe && memo?.signature === signature ? memo.index : undefined
+
+/** Les notes lues et indexées ; l'index n'est gardé que si ni le parcours ni la lecture n'ont été coupés. */
+async function indexe(cx: CoffreCx, racine: string, p: Parcours, signature: string, echeance: number): Promise<CoffreIndex> {
   const lues = await lisNotes(cx, racine, p.fichiers, echeance)
   const coupe = p.coupe || lues.coupe
-  const index = buildCoffreIndex(nomDe(racine), racine, lues.notes, p.tronque || coupe)
+  const index = buildCoffreIndex(nomDe(racine), racine, lues.notes, p.tronque || coupe, lues.exclues)
   garde(cx.coffre, racine, coupe ? undefined : { signature, index })
   return index
 }
@@ -168,3 +220,144 @@ export async function chargeCoffres(cx: CoffreCx, options: CoffreOptions): Promi
   }
   return res
 }
+
+// ── US 4, 5, 6 : brief, extrait par agent, outil ─────────────────────────
+
+/** Les coffres lus et ce que la demande y trouve (max notes par coffre) ; [] si aucun coffre n'est lisible. */
+async function cherche(cx: CoffreCx, demande: string, max: number): Promise<CoffreTrouve[]> {
+  const indexes = await chargeCoffres(cx, cx.opts.coffre)
+  const nom = await cx.project().catch(() => '')
+  return indexes.map(index => ({ index, recherche: searchCoffre(index, demande, { nom }, max) }))
+}
+
+/**
+ * Au lancement d'un flow : le bloc « Coffre » à ajouter au context, après le brief du cache et avant les papercuts ([] ou un texte).
+ * Sans coffre : [] tout de suite, sans disque ni toast ; coffre illisible : [] (le toast unique l'a dit). Ne lève jamais.
+ */
+export async function startCoffre(cx: CoffreCx, demande: string): Promise<string[]> {
+  if (!coffreActif(cx.opts.coffre)) return []
+  try {
+    const trouves = await cherche(cx, String(demande ?? ''), BRIEF_NOTES)
+    return trouves.length ? [briefCoffre(trouves, masqueSecrets)] : []
+  } catch (err) {
+    cx.avale('coffre.depart')(err)
+    return []
+  }
+}
+
+type AgentMission = { tasks?: { title?: string }[] } | undefined
+
+const titreDe = (t: { title?: string } | undefined): string => String(t?.title ?? '')
+const titresDe = (a: AgentMission): string[] => (a?.tasks ?? []).map(titreDe)
+/** La mission d'un sous-agent : son prompt et les titres de ses tâches. */
+const missionDe = (a: AgentMission, prompt: unknown): string => [typeof prompt === 'string' ? prompt : '', ...titresDe(a)].join('\n')
+const finPrompt = (texte: string): string => (texte ? `\n\n${texte}` : '')
+
+/**
+ * La fin du prompt d'un sous-agent : « \n\n » et les notes que sa mission (prompt et titres de tâches) cite, ou '' (pas de coffre,
+ * rien ne correspond, erreur). Ne lève jamais.
+ */
+export async function agentCoffre(cx: CoffreCx, a: AgentMission, prompt: unknown): Promise<string> {
+  if (!coffreActif(cx.opts.coffre)) return ''
+  try {
+    return finPrompt(extraitAgent(await cherche(cx, missionDe(a, prompt), EXTRAIT_NOTES), masqueSecrets))
+  } catch (err) {
+    cx.avale('coffre.agent')(err)
+    return ''
+  }
+}
+
+/** Un appel de l'outil coffre, tel que le hook le reçoit. */
+export type CoffreAppel = Record<string, unknown> & { agentId?: string }
+
+const INDISPONIBLE = 'revo-flow coffre : coffre indisponible (introuvable ou illisible) ; continue sans.'
+
+/** chercher : requete → CHERCHER_LIGNES notes au plus. */
+async function chercherCoffre(cx: CoffreCx, e: CoffreAppel): Promise<string> {
+  const requete = typeof e.requete === 'string' ? e.requete.trim() : ''
+  if (!requete) return 'revo-flow coffre : chercher demande une requete (mots-clés).'
+  const trouves = await cherche(cx, requete, CHERCHER_LIGNES)
+  return trouves.length ? chercherTexte(trouves, requete, masqueSecrets) : INDISPONIBLE
+}
+
+/** La note demandée exclue par les réglages, dans l'un des coffres. */
+async function exclueQuelquePart(cx: CoffreCx, indexes: CoffreIndex[], demande: string): Promise<boolean> {
+  for (const index of indexes) if (noteExclue(index, demande, cx.opts.coffre.exclus, await modelesDe(cx, index.racine))) return true
+  return false
+}
+
+/** lire : note (nom, alias ou chemin) et partie → la note relue sur le disque, par parties ; exclue ou introuvable, dit en texte. */
+async function lireCoffre(cx: CoffreCx, e: CoffreAppel): Promise<string> {
+  const demande = texteDe(e.note)
+  if (!demande) return 'revo-flow coffre : lire demande une note (nom ou chemin relatif au coffre).'
+  const indexes = await chargeCoffres(cx, cx.opts.coffre)
+  if (indexes.length === 0) return INDISPONIBLE
+  return await lireDans(cx, indexes, demande, e.partie)
+}
+
+const texteDe = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
+
+/** La note demandée dans les coffres lus : exclue, introuvable, ou relue sur le disque, la partie demandée. */
+async function lireDans(cx: CoffreCx, indexes: CoffreIndex[], demande: string, partie: unknown): Promise<string> {
+  if (await exclueQuelquePart(cx, indexes, demande)) return `revo-flow coffre : « ${demande} » est exclue par les réglages.`
+  const t = trouveNote(indexes, demande)
+  if (!t) return `revo-flow coffre : aucune note « ${demande} » ; essaie chercher.`
+  const texte = await cx.io.fs.read(`${t.index.racine}/${t.note.chemin}`)
+  return lireTexte(t.index, t.note, texte, Number(partie ?? 1), masqueSecrets)
+}
+
+const NOTER_AGENT = 'revo-flow coffre : noter est réservé à l’orchestrateur ; mets tes décisions et pièges dans ta réponse finale, il les notera.'
+const NOTER_LECTURE = 'revo-flow coffre : coffre en lecture seule (coffreEcriture à non) ; noter n’écrit rien, garde tes décisions pour ta réponse.'
+const NOTER_SANS_FLOW = 'revo-flow coffre : aucun flow en cours ; noter prépare la note d’un flow /revo-flow, avant sa conclusion.'
+const NOTER_VIDE = 'revo-flow coffre : noter attend au moins resume, fait, decisions ou pieges.'
+
+/**
+ * noter : la déclaration de l'orchestrateur (lisNoter) gardée pour le flow en cours, en mémoire ; elle remplace la précédente du même
+ * flow. Rien n'est écrit ici : la note l'est après la porte (ecrireNoteFlow). Refusé à un sous-agent, en lecture seule et hors flow.
+ */
+export async function noterCoffre(cx: CoffreCx, e: CoffreAppel): Promise<string> {
+  const refus = refusNoter(cx, e)
+  if (refus) return refus
+  const flow = await cx.flow()
+  if (!enCours(flow)) return NOTER_SANS_FLOW
+  const declare = lisNoter(e)
+  if (declarationVide(declare)) return NOTER_VIDE
+  return garderDeclaration(cx.coffre, flow, declare)
+}
+
+/** Sous-agent ou lecture seule : le refus ; undefined si l'orchestrateur peut noter. */
+const refusNoter = (cx: CoffreCx, e: CoffreAppel): string | undefined => (e.agentId ? NOTER_AGENT : cx.opts.coffre.ecriture ? undefined : NOTER_LECTURE)
+const enCours = (flow: Flow | null): flow is Flow => !!flow && flow.phase !== 'done' && !flow.isStopped
+const CHAMPS_NOTER = ['resume', 'fait', 'decisions', 'pieges'] as const
+const declarationVide = (d: NoteFlowDeclare): boolean => !CHAMPS_NOTER.some(k => Boolean(d[k]))
+
+/** La déclaration gardée pour le flow, à la place de la précédente du même flow. */
+function garderDeclaration(etat: CoffreEtat, flow: Flow, declare: NoteFlowDeclare): string {
+  const remplace = etat.declaration?.flowId === flow.id
+  etat.declaration = { flowId: flow.id, declare }
+  return `revo-flow coffre : ${remplace ? 'déclaration remplacée' : 'noté'} ; la note « ${flow.title} » sera écrite dans le coffre après la porte, avec son verdict.`
+}
+
+const ACTIONS = new Map<string, (cx: CoffreCx, e: CoffreAppel) => Promise<string>>([
+  ['chercher', chercherCoffre],
+  ['lire', lireCoffre],
+  ['noter', noterCoffre],
+])
+
+/**
+ * L'outil coffre : chercher et lire pour tous, dans un flow ou hors flow ; noter délègue à noterCoffre. Chaque appel porte ce qu'il
+ * lui faut (action, requete, note, partie) : seul l'index est gardé en mémoire. Aucune exception ne remonte : l'erreur est dite en texte.
+ */
+export async function coffreTool(cx: CoffreCx, e: CoffreAppel): Promise<string> {
+  const action = ACTIONS.get(String(e?.action ?? ''))
+  if (!action) return 'revo-flow coffre : action inconnue ; chercher (requete), lire (note, partie) ou noter.'
+  try {
+    return await action(cx, e)
+  } catch (err) {
+    cx.avale('coffre.outil')(err)
+    return `revo-flow coffre : ${errText(err)}`
+  }
+}
+
+/** Les outils dont les appels ne comptent pas dans la trajectoire des papercuts : ceux du cache et du coffre. */
+export const horsTrajectoire = (tool: string): boolean => tool === CACHE_TOOL || tool === COFFRE_TOOL
