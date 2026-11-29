@@ -125,8 +125,8 @@ import { livraisonDispo, livrer, type LivraisonCx } from './flux/livraison-io'
 import { JOURNAL_KEY, journalize, planBudget, writePlanFile, writeRapport, type JournalCx } from './flux/journal-io'
 import { agentPapercuts, creePapercutsEtat, papercutTool, papercutsCommand, rearmTrajectoire, startPapercuts, stewardCommand, trackTrajectoire, type PapercutsCx } from './flux/papercuts-io'
 import { offerResume, repriseConsignes, type RepriseCx } from './flux/reprise-io'
-import { agentCoffre, coffreTool, creeCoffreEtat, horsTrajectoire, startCoffre, type CoffreAppel, type CoffreCx } from './flux/coffre-io'
-import { ecrireNoteFlow, type CoffreNoteCx } from './flux/coffre-note-io'
+import { agentCoffre, coffreDoctor, coffreTool, creeCoffreEtat, horsTrajectoire, startCoffre, type CoffreAppel, type CoffreCx } from './flux/coffre-io'
+import { finCoffre, type CoffreNoteCx } from './flux/coffre-note-io'
 import { errText, relTo, text } from './util'
 
 type $ = EngineInterface
@@ -795,12 +795,13 @@ async function finishFlow($: $) {
   const seg = g ? (isReady ? verifSegment(g) : 'vérification en cours') : ''
   const note = `${blocked ? ` · ${blocked} agent${blocked > 1 ? 's' : ''} en attente` : ''}${cacheEtat.endNote ? ` · ${cacheEtat.endNote}` : ''}`
   await notify($, `« ${flow.title} » ${flow.isStopped ? stoppedText(flow) : 'terminé'}${seg ? ` · ${seg}` : ''} · ${fmtDuration(now - flow.startedAt)} · ${euros(cost)} · ${files} fichier${files > 1 ? 's' : ''}${note}`)
+  // Le bilan du coffre (v3.9) : la note de flow après la porte, que le journal et le rapport attendent ; undefined sans coffre.
+  const coffreP = finCoffre(fluxCx($), { ...flow, endedAt: now }, lead, verifP).catch(avale('fin.coffre'))
   const journals = Promise.all([
     closeFlowCache(fluxCx($), verifP).catch(avale('fin.cache')),
-    journalize(fluxCx($), { ...flow, endedAt: now }, lead, files, verifP).catch(avale('fin.journal')),
-    writeRapport(fluxCx($), { ...flow, endedAt: now }, lead, verifP, g ?? (gate?.flowId === flow.id ? gate : undefined)).catch(avale('fin.rapport')),
-    // La note de flow du coffre (v3.9) : après la porte ; rien sans coffre, en lecture seule ou pour un flow arrêté.
-    ecrireNoteFlow(fluxCx($), { ...flow, endedAt: now }, lead, verifP).catch(avale('fin.coffre')),
+    journalize(fluxCx($), { ...flow, endedAt: now }, lead, files, verifP, coffreP).catch(avale('fin.journal')),
+    writeRapport(fluxCx($), { ...flow, endedAt: now }, lead, verifP, g ?? (gate?.flowId === flow.id ? gate : undefined), coffreP).catch(avale('fin.rapport')),
+    coffreP,
   ])
   // La livraison (v3.4) : un flow vérifié propose sa PR une fois le rapport écrit (il en sera la description). En fond : la
   // question et le push ne retiennent pas la fin du tour, et une porte encore en cours la déclenche quand elle conclut.
@@ -1774,7 +1775,9 @@ async function doctorCommand($: $): Promise<string> {
   const agents = await loadAgents($).catch(avale('agents.chargement', []))
   // Le nom de la variable est écrit en clair : $.env.get n'accepte qu'un littéral (c'est CODE_MODE_ENV de doctor.ts).
   const codeMode = isCodeMode(await $.env.get('CLAUDE_CODE_EXPERIMENTAL_CODE_MODE').catch(() => undefined))
-  const common = { mode: opts.verif, crap: opts.crap, cache: opts.cache, agentsActif: opts.agents, agents, codeMode, coffre: opts.coffre }
+  // Le coffre (v3.9) : l'état de chaque coffre, tiré de l'index en mémoire ; [] sans coffre, sans disque.
+  const coffre = { ...opts.coffre, etats: await coffreDoctor(fluxCx($)).catch(avale('doctor.coffre', [])) }
+  const common = { mode: opts.verif, crap: opts.crap, cache: opts.cache, agentsActif: opts.agents, agents, codeMode, coffre }
   if (!ref) return rendre({ ...common, manifestes: [], commandes: [], confirmation: 'a-confirmer', stats: null, journal: 0, pieges: [] })
   const io = ioOf($)
   const graph = cacheEtat.graphCache.get(ref.cle)?.graph ?? (await loadGraph(io, ref).catch(avale('cache.graphe', null))) ?? (await buildMechanical(io, ref).catch(avale('cache.construction', null)))
@@ -1982,7 +1985,7 @@ export const register: Register = (on, options) => {
     // Les papercuts connus du projet (v3.7), 5 au plus, avec le brief du cache ; le compte du panneau repart de zéro pour ce flow.
     const papercutsNote = await startPapercuts(fluxCx($), String(now)).catch(avale('papercuts.depart'))
     // Le coffre Obsidian (v3.9) : [] sans coffre ; son bloc va entre le brief du cache et les papercuts.
-    const coffreNote = await startCoffre(fluxCx($), args)
+    const coffreNote = await startCoffre(fluxCx($), args, String(now))
     // Les commandes de vérification du projet (confirmées une fois), puis la base de référence en fond ; jamais bloquant.
     const verifNote = await startVerif(porteCx($), String(now)).catch(avale('porte.depart'))
     // Les agents installés (option agents) : leur bloc suit le rôle d'orchestrateur, qui les propose à l'étape « Équipe ».

@@ -1,6 +1,7 @@
 // Le rapport de flow (docs/rd-v3 §2.4) : un markdown écrit en fin de flow, à côté du plan, qui sert de description de MR.
 // Pur : une mise en forme de ce que le flow sait déjà (agents, fichiers, porte, critères, cache), aucune collecte.
 import type { ArchiView, CacheStats, Critere, CritereVerdict, Entry, Flow, Lead, MobileView, VerifErreur, VerifJournal, VerifResultat, WebView } from '../types'
+import type { CoffreBilan, CoffreRaison } from '../types/coffre'
 import { BUDGET_HONNETETE, type BudgetJournal } from './budget'
 import { MODELS, euros, fmt, fmtDuration, total } from './lib'
 import { papercutRapport, type Papercut } from './papercut'
@@ -43,6 +44,8 @@ export type RapportInput = {
   papercuts?: Papercut[]
   /** Les appels d'outils et les échecs de chaque sous-agent (v3.7) ; absent : pas de tableau. */
   trajectoires?: { nom: string; appels: number; echecs: number }[]
+  /** Le bilan du coffre Obsidian (v3.9) : notes servies, tokens injectés, note de flow ; absent sans coffre : pas de section « Coffre ». */
+  coffre?: CoffreBilan
 }
 
 const plural = (n: number, un: string, plusieurs: string) => `${n} ${n > 1 ? plusieurs : un}`
@@ -297,6 +300,31 @@ function papercutsSection(papercuts: RapportInput['papercuts'], trajectoires: Ra
   return [...(corps[0]?.startsWith('## ') ? [] : ['## Papercuts et trajectoire', '']), ...corps, '']
 }
 
+const RAISON_COFFRE: Record<CoffreRaison, string> = {
+  filet: 'filet : pas de noter, du calculé seul',
+  'lecture-seule': 'coffre en lecture seule',
+  illisible: 'coffre illisible',
+  arrete: 'flow arrêté',
+  erreur: 'écriture ratée',
+}
+
+/** La raison en clair, avec le message d'une écriture ratée ; '' sans raison. */
+const raisonCoffre = (c: CoffreBilan): string => (c.raison ? `${RAISON_COFFRE[c.raison]}${c.erreur ? ` : ${c.erreur}` : ''}` : '')
+
+/** La note de flow : un lien vers le fichier écrit (le filet précisé), ou pourquoi elle n'est pas écrite. */
+function noteFlowLine(c: CoffreBilan): string {
+  const raison = raisonCoffre(c)
+  if (!c.ecrite) return `**Note de flow** : non écrite (${raison || 'raison inconnue'})`
+  return `**Note de flow** : [${c.ecrite.split(/[\\/]/).pop()}](<${c.ecrite}>)${raison ? ` (${raison})` : ''}`
+}
+
+/** 4 ter. Le coffre Obsidian (v3.9) : notes servies, tokens injectés, note de flow ; aucune ligne sans coffre (rapport de la 3.8.0). */
+function coffreSection(c: CoffreBilan | undefined): string[] {
+  if (!c) return []
+  const notes = c.servies.length ? `${c.servies.length} (${c.servies.join(', ')})` : 'aucune'
+  return ['## Coffre', '', `**Notes servies** : ${notes}  `, `**Tokens injectés** : ${fmt(c.injecte)}  `, noteFlowLine(c), '']
+}
+
 /** 5. Le score CRAP : les fonctions au-dessus du seuil, touchées par le flow (nouvelles) ou non (préexistantes). */
 function crapSection(verif: VerifJournal | undefined, porte: RapportPorte | undefined): string[] {
   const out = ['## Score CRAP', '']
@@ -348,6 +376,7 @@ export function rapportMarkdown(input: RapportInput): string {
     ...criteriaSection(criteres, verdicts, web, mobile),
     ...archiSection(archi, flow.leger),
     ...papercutsSection(input.papercuts, input.trajectoires),
+    ...coffreSection(input.coffre),
     ...crapSection(verif, porte),
     ...costSection(flow, lead, date, cache, budget),
   ]

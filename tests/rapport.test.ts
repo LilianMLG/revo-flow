@@ -3,6 +3,8 @@ import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import { enClair, rapportMarkdown, type RapportInput } from '../hooks/rapport'
+import { cheminRapport, coffreField } from '../hooks/flux/journal-io'
+import { fmt } from '../hooks/lib'
 import type { Entry, Flow, Lead, VerifJournal, WebView } from '../types'
 import { OSES, WINDOWS, diskKey, native, type Os } from './helpers/os'
 
@@ -397,6 +399,8 @@ for (const os of OSES) {
     expect(md!).toContain('## Fichiers modifiés')
     expect(md!).toContain('### Front panier (1)')
     expect(md!).toContain('*Absent : pas de porte de vérification pour ce flow.*')
+    // Without a vault: no « Coffre » section.
+    expect(md!).not.toContain('## Coffre')
     const path = (w.states.flow as Flow).rapportFile
     expect(path && diskKey(path)).toBe('/Users/x/.claude/revo-flow/rapports/code-promo-panier.md')
     for (const surface of ['terminal', 'desktop'] as const) {
@@ -616,4 +620,40 @@ test('rapportMarkdown : « Papercuts et trajectoire » entre Architecture et Sco
   expect(p).toBeGreaterThan(a!)
   expect(c).toBeGreaterThan(p!)
   expect(md.match(/## Papercuts et trajectoire/g)).toHaveLength(1)
+})
+
+const NOTE_FLOW = '/Users/x/Obsidian/Cerveau/revo-flow/Flows/2026-10-12 Code promo.md'
+
+test('rapportMarkdown : sans coffre, pas de section « Coffre » : le rapport reste celui de la 3.8.0', () => {
+  const md = rapportMarkdown(BASE)
+  expect(md).not.toContain('## Coffre')
+  expect(rapportMarkdown({ ...BASE, coffre: undefined })).toBe(md)
+  expect(md.split('\n').filter(l => l.startsWith('## '))).toEqual(['## En clair', ...SECTIONS])
+})
+
+test('rapportMarkdown : « Coffre » entre Papercuts et Score CRAP : notes servies, tokens injectés, lien vers la note de flow', () => {
+  const md = rapportMarkdown({ ...BASE, coffre: { servies: ['Supabase', 'Router'], injecte: 1234, ecrite: NOTE_FLOW } })
+  const [p, k, c] = ['## Papercuts et trajectoire', '## Coffre', '## Score CRAP'].map(h => md.indexOf(`\n${h}\n`))
+  expect(k).toBeGreaterThan(p!)
+  expect(c).toBeGreaterThan(k!)
+  expect(md).toContain(`## Coffre\n\n**Notes servies** : 2 (Supabase, Router)  \n**Tokens injectés** : ${fmt(1234)}  \n**Note de flow** : [2026-10-12 Code promo.md](<${NOTE_FLOW}>)\n`)
+})
+
+test('rapportMarkdown : « Coffre » donne la raison : filet, lecture seule, coffre illisible, flow arrêté, écriture ratée', () => {
+  const ligne = (coffre: NonNullable<RapportInput['coffre']>) => rapportMarkdown({ ...BASE, coffre }).split('\n').find(l => l.startsWith('**Note de flow**'))
+  expect(ligne({ servies: [], injecte: 0, ecrite: NOTE_FLOW, raison: 'filet' })).toBe(`**Note de flow** : [2026-10-12 Code promo.md](<${NOTE_FLOW}>) (filet : pas de noter, du calculé seul)`)
+  expect(ligne({ servies: [], injecte: 0, raison: 'lecture-seule' })).toBe('**Note de flow** : non écrite (coffre en lecture seule)')
+  expect(ligne({ servies: [], injecte: 0, raison: 'illisible' })).toBe('**Note de flow** : non écrite (coffre illisible)')
+  expect(ligne({ servies: [], injecte: 0, raison: 'arrete' })).toBe('**Note de flow** : non écrite (flow arrêté)')
+  expect(ligne({ servies: [], injecte: 0, raison: 'erreur', erreur: 'EACCES' })).toBe('**Note de flow** : non écrite (écriture ratée : EACCES)')
+  expect(rapportMarkdown({ ...BASE, coffre: { servies: [], injecte: 0, raison: 'arrete' } })).toContain('**Notes servies** : aucune  ')
+})
+
+test('journal : coffre { servies, injecte, ecrite } absent sans coffre ; cheminRapport, celui que la note de flow cite', () => {
+  expect(coffreField(undefined)).toEqual({})
+  expect(coffreField({ servies: ['a', 'b'], injecte: 50, ecrite: NOTE_FLOW })).toEqual({ coffre: { servies: 2, injecte: 50, ecrite: NOTE_FLOW } })
+  expect(coffreField({ servies: [], injecte: 0, raison: 'lecture-seule' })).toEqual({ coffre: { servies: 0, injecte: 0, ecrite: null } })
+  expect(cheminRapport(undefined, FLOW)).toBe(undefined)
+  expect(cheminRapport('C:\\Users\\x', { title: 'Code promo !' })).toBe('C:/Users/x/.claude/revo-flow/rapports/code-promo.md')
+  expect(cheminRapport('/Users/x', { title: '!!' })).toBe('/Users/x/.claude/revo-flow/rapports/rapport.md')
 })

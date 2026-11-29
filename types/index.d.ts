@@ -96,6 +96,9 @@ export type FlowBudget = {
   atteint?: boolean
 }
 
+/** Le coffre dans le journal des flows (v3.9) : notes servies, tokens injectés, chemin de la note de flow (null : non écrite). */
+export type CoffreJournal = { servies: number; injecte: number; ecrite: string | null }
+
 export type Flow = {
   id: string
   request: string

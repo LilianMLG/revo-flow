@@ -157,6 +157,24 @@ describe('doctorText : la rubrique Coffre', () => {
     expect(coffreLines(coffre())).toEqual(['Coffre       Cerveau, Veille · écriture dans revo-flow/Flows'])
     expect(find(doctorText(complet({ coffre: coffre({ ecriture: false }) })), 'Coffre')).toBe('Coffre       Cerveau, Veille · lecture seule')
   })
+
+  test('avec l’état des coffres : une ligne par coffre (notes de l’index, pas encore indexé, illisible), puis exclus et dossier d’écriture', () => {
+    const etats = [{ nom: 'Cerveau', notes: 412, tronque: false }, { nom: 'Veille' }, { nom: 'Perso', raison: 'ENOENT /Users/x/Perso' }, { nom: 'Gros', notes: 3000, tronque: true }]
+    expect(coffreLines({ ...coffre({ exclus: ['Archives', 'Perso'] }), etats })).toEqual([
+      'Coffre       Cerveau : 412 notes',
+      '             Veille : pas encore indexé (il le sera au prochain /revo-flow)',
+      '             Perso : illisible (ENOENT /Users/x/Perso)',
+      '             Gros : 3000 notes, index partiel',
+      '             exclus : Archives, Perso · écriture dans Cerveau/revo-flow/Flows',
+    ])
+    expect(coffreLines({ ...coffre({ ecriture: false }), etats: [{ nom: 'Cerveau', notes: 1 }] })).toEqual(['Coffre       Cerveau : 1 note', '             aucun dossier exclu · lecture seule'])
+    const t = doctorText(complet({ coffre: { ...coffre(), etats: [{ nom: 'Cerveau', notes: 2 }] } }))
+    expect(lines(t).slice(lines(t).indexOf('Coffre       Cerveau : 2 notes'), lines(t).indexOf('Coffre       Cerveau : 2 notes') + 2)).toEqual([
+      'Coffre       Cerveau : 2 notes',
+      '             aucun dossier exclu · écriture dans Cerveau/revo-flow/Flows',
+    ])
+    expect(coffreLines({ ...coffre({ chemins: [] }), etats: [] })).toEqual(['Coffre       désactivé'])
+  })
 })
 
 describe('doctorText : la rubrique Web', () => {
@@ -429,6 +447,7 @@ for (const os of OSES) {
       expect(find(t, 'CRAP')).toMatch(/actif \(seuil 30\)|option active/)
       expect(find(t, 'Cache')).toMatch(/^Cache {8}graphe de \d+ fichiers?, 0 fiche, 0 flow au journal/)
       expect(find(t, 'Agents')).toMatch(/aucun agent installé/)
+      expect(find(t, 'Coffre')).toBe('Coffre       désactivé')
       // Lecture seule : ni écriture de graphe, ni eslint / nuxi / vitest lancés.
       expect(w.writes).toEqual([])
       expect(w.runs.some(a => a.some(x => /eslint|nuxi|vitest|tsc/.test(x)))).toBe(false)

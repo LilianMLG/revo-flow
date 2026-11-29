@@ -79,6 +79,15 @@ describe('renduNoteFlow', () => {
     expect(t.indexOf('## Constaté par revo-flow')).toBeLessThan(t.indexOf("## Déclaré par l'orchestrateur"))
   })
 
+  test('le constaté cite les notes du coffre servies (liens résolus, les autres en texte) et le rapport du flow', () => {
+    const constate = sectionDe(renduNoteFlow(entree(), index), '## Constaté par revo-flow')
+    expect(constate).toContain('- Notes du coffre servies : [[Pièges du mod revo-flow]], Note disparue\n')
+    expect(constate).toContain('- Rapport du flow : `~/.claude/revo-flow/rapports/note.md`\n')
+    const sans = sectionDe(renduNoteFlow(entree({ notesLues: [], rapport: undefined }), index), '## Constaté par revo-flow')
+    expect(sans).not.toContain('Notes du coffre servies')
+    expect(sans).not.toContain('Rapport du flow')
+  })
+
   test('une section vide est omise', () => {
     const t = renduNoteFlow(entree({ declare: { fait: ['a.ts'] }, papercuts: [], criteres: [], duree: '' }), index)
     expect(t).not.toContain('### Décisions')

@@ -63,7 +63,7 @@ Sans `/revo-flow`, le mod ne fait rien, sauf la **garde anti-merge** (voir plus 
 | `/revo-flow panneau` | affiche ou masque le panneau latéral |
 | `/revo-flow historique [n]` | les n derniers flows (10 par défaut) : date, durée, coût, agents, échecs et relances, puis par modèle le coût moyen d'un agent, son taux d'échec et ses relances |
 | `/revo-flow stop` | arrête vraiment : les agents en cours (TaskStop) et le tour de l'orchestrateur, après confirmation (Échap : rien ne change), puis retire la barre et le panneau |
-| `/revo-flow doctor` | ce que le mod a trouvé sur le projet courant : stack, commandes de vérification, base de référence, cache, agents installés, preuve à l'exécution (ligne `Web` : commande et port détectés, d'où ils viennent, outils, état de `REVO_WEB_LOGIN` ; ou « aucun serveur de dev détecté (pas de script dev) : pas de preuve web » ; ou « preuve web désactivée (option web) » ; sur une app mobile, ligne `Mobile` à la place : framework, plateformes, appareils vus (téléphone branché, émulateur, simulateur) ; c'est la seule commande qui liste les appareils), Code Mode (actif ou non), pièges ; lecture seule, rien n'est lancé ni modifié |
+| `/revo-flow doctor` | ce que le mod a trouvé sur le projet courant : stack, commandes de vérification, base de référence, cache, agents installés, preuve à l'exécution (ligne `Web` : commande et port détectés, d'où ils viennent, outils, état de `REVO_WEB_LOGIN` ; ou « aucun serveur de dev détecté (pas de script dev) : pas de preuve web » ; ou « preuve web désactivée (option web) » ; sur une app mobile, ligne `Mobile` à la place : framework, plateformes, appareils vus (téléphone branché, émulateur, simulateur) ; c'est la seule commande qui liste les appareils), Code Mode (actif ou non), rubrique `Coffre` (« désactivé » sans coffre ; sinon une ligne par coffre, `Cerveau : 412 notes`, « pas encore indexé » tant que l'index n'est pas chargé ou « illisible (raison) », puis `exclus : … · écriture dans Cerveau/revo-flow/Flows` ou « lecture seule » ; aucune lecture du coffre), pièges ; lecture seule, rien n'est lancé ni modifié |
 | `/revo-flow papercuts [clear]` | les papercuts signalés par les agents sur le projet courant (v3.7) ; `clear` les efface après confirmation |
 | `/revo-flow steward` | écrit `.claude/skills/steward/SKILL.md`, les règles maison des PR lues par le suivi de `/ship` et `/steward` (Mac, Linux) et par PR Steward dans le cloud : papercuts du projet vus au moins 2 fois (avec leur contournement ou correctif), commandes de vérification confirmées à lancer avant de pousser, tests instables, pièges ; le bloc généré est entre deux marqueurs, le reste du fichier (tes propres règles) est gardé ; écrit après confirmation, jamais commité (à toi de le faire) |
 | `/revo-flow version` | la version du mod |
@@ -119,6 +119,8 @@ En fin de flow, revo-flow écrit un rapport markdown dans `~/.claude/revo-flow/r
 
 Il peut servir de description de MR.
 
+Avec un coffre Obsidian (v3.9), le rapport ajoute une section **« ## Coffre »** : les **notes servies** (leur nombre et leurs noms : brief, extraits des agents, `lire`), les **tokens injectés** et la **note de flow**, avec un lien vers le fichier écrit (« filet » précisé quand l'orchestrateur n'a pas appelé `noter`) ou, si elle n'est pas écrite, la raison : coffre en lecture seule, coffre illisible, flow arrêté ou écriture ratée (avec son message). Sans coffre, la section est absente. Le journal (`/revo-flow historique`) garde `coffre: { servies, injecte, ecrite }`, `ecrite` à `null` sans note.
+
 ## Cache projet
 
 revo-flow garde pour chaque projet un **graphe de connaissances** dans `~/.claude/revo-flow/graphs/<front-projet>.json`, hors des dépôts.
@@ -149,6 +151,53 @@ revo-flow garde pour chaque projet un **graphe de connaissances** dans `~/.claud
 **Panneau et bande** : section « Cache » pliable avec les nœuds servis (● couleur de l'agent), frais (○) et périmés (⚠), la mesure, les tokens évités et le coût de construction ; la bande ajoute `cache : 12 nœuds · 3 utilisés · ≈ 18k tokens évités`. Les tokens évités sont une estimation prudente (« ≈ ») : un fichier de fiche servi frais et non relu ne compte que s'il est cœur, entrée ou données, ou s'il a été lu dans un flow antérieur de la même fiche ; un fichier seulement listé par `chercher` ou `voisins` compte pour un quart de sa taille (un dixième au second saut) ; le tout moins ce que le cache a injecté.
 
 **Mesure** : chaque flow terminé (pas un flow arrêté) entre au **journal** du graphe (200 derniers), cache activé ou non : tokens lus par Read (≈ 9 tokens par ligne d'une lecture partielle) et par une lecture Bash d'un seul fichier (`cat`, `sed -n`, `head`, `tail` ; les autres commandes Bash ne comptent pas), sorties de Grep et Glob, tokens injectés et évités. La section « Cache » en tire une ligne `Lus par flow : sans cache 12k (4) · sans fiche 9k (6) · avec fiche 5k (3)`, et la feature qui gagne le plus entre ses flows d'avant sa fiche et ceux où elle a été servie (même feature : bien moins de variance). Pour remplir la colonne « sans cache », désactive l'option `cache` sur quelques flows ; le graphe doit déjà exister (il n'est pas construit pour mesurer). Un fichier modifié par un agent fait revérifier le graphe au prochain appel, sans attendre 30 s.
+
+## Coffre Obsidian (v3.9)
+
+Le cache dit ce que fait le **code** ; le coffre garde ce que le code ne dit pas : l'**humain** et les **décisions** (pourquoi ce choix, ce qui a été écarté, les conventions, les pièges déjà payés). revo-flow peut lire ton coffre Obsidian au lancement d'un flow, et y laisser une note à la fin.
+
+**Facultatif.** Le réglage `coffre` est vide par défaut. Sans coffre, revo-flow se comporte exactement comme en 3.8.0 : le contexte de `/revo-flow`, le prompt des agents et les outils sont les mêmes, rien n'est lu, rien n'est écrit, aucun toast.
+
+### Ce qui est lu
+
+- **Brief de l'orchestrateur** : un bloc « Coffre » d'au plus 800 tokens, ajouté au contexte de `/revo-flow` après le brief du cache et avant les papercuts. Par coffre, un en-tête et les premières lignes de ses notes de conventions (`_conventions`, `conventions`, `guide`), puis les 6 notes qui ressortent pour la demande (une ligne chacune ; le premier paragraphe des deux meilleures). Rien ne ressort : une seule ligne, qui rappelle l'outil. Le brief est une carte : l'orchestrateur creuse avec l'outil.
+- **Extrait par agent** : à la fin du prompt de chaque sous-agent, 300 tokens au plus : les 3 notes au plus dont sa mission (prompt et titres de tâches) cite un mot, une ligne chacune. Aucune note ne correspond : rien n'est ajouté.
+- **Outil `mcp__revo-flow__coffre`**, déclaré seulement quand un coffre est réglé :
+
+| Action | Effet |
+| --- | --- |
+| `chercher` | `requete` (mots-clés) → 10 notes au plus, une ligne chacune : nom, chemin, résumé, raison. Pour tous les agents |
+| `lire` | `note` (nom, alias ou chemin relatif au coffre) → la note relue sur le disque, par parties de 2 000 tokens (`partie` pour la suite) ; la partie 1 porte le frontmatter, les liens et les rétroliens. Pour tous les agents |
+| `noter` | **orchestrateur seul**, pendant un flow, avant de conclure : `resume`, `fait`, `decisions`, `pieges`, `liens`. Rien n'est écrit tout de suite : la note l'est après la porte. Un nouvel appel remplace le précédent. Refusé à un sous-agent, en lecture seule et hors flow |
+
+La recherche pèse le nom (×4), les alias (×3), les tags (×2), les titres (×1,5) et le corps, double les notes du projet courant et fait remonter les notes liées aux meilleures. Les hubs (« Accueil », type `hub`, 8 rétroliens ou plus) et les notes de conventions ne sont pas servis comme résultats. Une note marquée `revo-flow: toujours` dans son frontmatter est toujours servie. L'index reste en mémoire tant que le coffre n'a pas changé ; il porte 3 000 notes au plus (256 Kio par note) et le parcours est coupé au bout de 2 s : l'index est alors partiel.
+
+### Ce qui est écrit
+
+Une note par flow, **après la porte**, dans `<coffre>/<coffreDossier>/AAAA-MM-JJ <titre>.md` (premier coffre ; `revo-flow/Flows` par défaut). Le nom est unique : un nom déjà pris, dans l'index comme sur le disque, reçoit un suffixe « (2) », « (3) »… ; revo-flow n'écrase jamais une note.
+
+- **Frontmatter** : type `flow`, tags, date, projet, branche, verdict de la porte, coût, notes lues.
+- **« Constaté par revo-flow »** : ce que revo-flow a lui-même mesuré : verdict de la porte, critères, durée, coût, notes du coffre servies, chemin du rapport de flow, fichiers modifiés, papercuts signalés.
+- **« Déclaré par l'orchestrateur, non vérifié »** : résumé, fait, décisions, pièges de `noter`, présentés comme non vérifiés. Les deux parties ne se mélangent jamais.
+- **« Liens »** : le projet, les notes du coffre utilisées, les fiches du cache touchées, le hub. Un lien qui ne se résout pas dans le coffre devient du texte.
+- **Hub « Flows revo-flow »** : créé dans le même dossier au premier flow, puis une ligne `- [[note]] · verdict` ajoutée en tête de liste. C'est le seul fichier existant que revo-flow modifie.
+- **Filet** : l'orchestrateur n'a pas appelé `noter` : la note s'écrit quand même, avec le seul « Constaté par revo-flow » et le tag `flow/auto`.
+- **Rien** pour un flow arrêté, ni en lecture seule (`coffreEcriture` à non), ni sans coffre.
+
+### Confidentialité
+
+- **Rien ne sort de la machine par revo-flow** : il lit et écrit des fichiers locaux, sans réseau. Mais ce qui est **injecté** (brief, extrait, réponses de l'outil) part au modèle comme un fichier lu : mets en dossier exclu ce que tu ne veux pas lui montrer.
+- **Ce qui n'est jamais lu** : `.obsidian`, `.trash`, `.git` et `node_modules` à toute profondeur, le dossier des modèles d'Obsidian, les dossiers (ou notes) du réglage `coffreExclus`, toute note taguée `prive` (ou `prive/…`) et toute note dont le frontmatter dit `revo-flow: non`. Une note exclue demandée à `lire` répond qu'elle est exclue par les réglages.
+- **Secrets masqués à la lecture et à l'écriture** : clés (Anthropic, Supabase, AWS, GitHub), JWT, blocs de clé privée, URL postgres, identifiants d'URL, `password`, `token`, `secret`, `api_key` suivis de leur valeur, adresses e-mail : chaque secret devient « [masqué] ». Tout ce qui est servi au modèle et tout ce qui est écrit dans une note ou dans le hub passe par ce masque.
+- Sont refusés comme coffre : le dossier personnel, la racine d'un disque et un chemin non absolu (le parcours lirait tout).
+
+### Coffre absent ou illisible
+
+Un chemin introuvable, qui n'est pas un dossier ou dont l'accès est refusé n'arrête jamais un flow : **un toast par session** (« coffre introuvable… ») et le flow continue sans coffre ; l'outil répond « coffre indisponible ». Une note de flow qui ne peut pas s'écrire donne de même un seul toast d'écriture. L'erreur est gardée pour `/revo-flow doctor`.
+
+### L'activer
+
+Dans `/config`, règle `coffre` avec le chemin du coffre : `~/Obsidian/Cerveau`. Plusieurs coffres : chemins séparés par « ; » (`~/Obsidian/Cerveau ; ~/Obsidian/Veille`), « ~ » est accepté. Les autres réglages (`coffreEcriture`, `coffreDossier`, `coffreExclus`) sont dans le tableau des options.
 
 ## Flow vérifié
 
@@ -245,6 +294,7 @@ Claude Code a un mode expérimental, **Code Mode** (`CLAUDE_CODE_EXPERIMENTAL_CO
 
 - **Essayé sur Claude Code 2.1.332**, dans un dépôt jetable sans remote : `git push origin main` et `gh pr merge` sont refusés par la garde anti-merge sous les trois formes d'appel (`tools.Bash`, `Bash`, `` $`…` ``) ; un outil retiré à un agent (`Edit`, `Write`) n'existe pas dans son script, et le script ne peut ni importer un module ni atteindre `process`, `require`, `Bun` ou `fetch` ; un flow complet (plan, agent lancé et suivi, fichier attribué à l'agent, rapport) se déroule.
 - **Pas essayé** : un flow avec porte, tests gelés et vérificateur en Code Mode. Ils passent par le même hook que la garde anti-merge, mais ce n'est pas une preuve.
+- **Coffre Obsidian (v3.9)** : il passe par les mêmes canaux que le cache et les papercuts (le `context` de la commande, la fin du prompt des agents, l'outil MCP `coffre`). L'essai réel en Code Mode reste à faire après la publication.
 - **Preuve web** : d'après la documentation de Claude Code, l'extension Claude in Chrome n'est pas disponible en Code Mode ; l'option `web` à `devtools` garde le repli Chrome DevTools MCP.
 - **Reprise** : `claude --resume` et `--continue` exigent la même variable que la session d'origine.
 - **`/revo-flow doctor`** : la ligne `Code Mode` dit s'il est actif, et rappelle ces deux points quand il l'est.
@@ -315,6 +365,10 @@ Depuis la v2.2, revo-flow découvre les agents déjà installés sur ton Claude 
 | `architecture` | oui | revue d'architecture obligatoire du vérificateur à la fin de chaque flow vérifié (v3.2) : fichiers au bon endroit, conventions, rien de redéfini ; la porte attend son verdict ; `non` la rend facultative |
 | `leger` | oui | mode léger des petites demandes : un plan d'un seul agent (hors vérificateur) qui déclare 1 ou 2 fichiers et n'a aucun critère se contente de la porte, sans revue d'architecture ni vérificateur ; le dialogue de validation et le rapport le disent ; `non` : la revue d'architecture reste exigée à chaque flow vérifié |
 | `agents` | oui | catalogue des agents installés (projet, dossier personnel, plugins activés) proposé à l'orchestrateur ; un sous-agent du plan peut en prendre le type, avec son modèle et son effort ; `non` : rien n'est lu ni proposé, `general-purpose` comme avant |
+| `coffre` | vide | coffre(s) Obsidian lus par revo-flow (v3.9) : chemins séparés par « ; », `~/` accepté (`~/Obsidian/Cerveau ; ~/Obsidian/Veille`). Vide : intégration éteinte, rien n'est lu ni proposé, comme en 3.8.0 ; voir « Coffre Obsidian » |
+| `coffreEcriture` | oui | revo-flow peut noter dans le coffre : une note par flow et l'action `noter` de l'outil ; `non` : coffre en lecture seule. Sans effet si `coffre` est vide |
+| `coffreDossier` | `revo-flow/Flows` | dossier des notes de flow, relatif au premier coffre ; un chemin absolu ou qui sort du coffre est remplacé par le défaut. Sans effet si `coffre` est vide |
+| `coffreExclus` | vide | dossiers (ou notes) du coffre jamais lus, relatifs au coffre, séparés par « ; » (`Privé ; Journal`) ; `.obsidian`, `.trash`, `.git` et `node_modules` sont toujours exclus. Sans effet si `coffre` est vide |
 
 Sur l'app desktop, `/revo-flow` n'apparaît pas toujours dans le menu `/` : tape la commande en entier, elle fonctionne.
 
@@ -344,6 +398,12 @@ revo-flow/
 │   ├── budget.ts          budget par flow : estimation, plafond, alerte et question
 │   ├── livraison.ts       livraison en fin de flow : forge, branche, message de commit, fichiers du flow, question, gh pr create
 │   ├── papercut.ts        papercuts et trajectoire : fiche, fusion, rappel aux flows suivants, détection d'un agent bloqué, réponse bornée
+│   ├── coffre.ts          coffre Obsidian (v3.9), module pur : réglages, lecture d'une note, index, recherche, brief, extrait par agent, lecture par parties
+│   ├── coffre-note.ts     note de flow du coffre : rendu, nom unique, liens, hub « Flows revo-flow », lecture de noter
+│   ├── secrets.ts         masque des secrets, appliqué à tout ce qui sort du coffre ou y entre
+│   ├── flux/              entrées-sorties (journal, livraison, papercuts, reprise, coffre) à travers un contexte passé par register.tsx : jamais de `$` ici
+│   │   ├── coffre-io.ts       parcours borné du disque, index en mémoire, brief, extrait, outil coffre, toast unique
+│   │   └── coffre-note-io.ts  écriture de la note de flow et du hub après la porte
 │   ├── merge.ts           garde anti-merge : lecture de la commande shell, refus du merge et du push sur la branche par défaut
 │   ├── lib.ts             logique pure du flow : plan, tâches, progression, consignes, coûts
 │   ├── ui/
@@ -365,12 +425,14 @@ revo-flow/
 │   ├── doctor.test.ts
 │   ├── rapport.test.ts
 │   ├── papercut.test.ts   papercuts, trajectoire, consignes
+│   ├── coffre*.test.ts    coffre Obsidian : coffre, coffre-note, coffre-flow, coffre-note-flow
+│   ├── secrets.test.ts    masque des secrets
 │   ├── agents/            catalogue.test.ts
 │   ├── cache/             graph.test.ts, store.test.ts
 │   ├── verif/             coeur.test.ts, garde.test.ts, crap.test.ts, web.test.ts, web-flow.test.ts, mobile.test.ts, mobile-flow.test.ts
 │   ├── ui/                verif.test.ts
 │   └── helpers/os.ts      les deux machines simulées (Windows, macOS)
-├── types/                 contrats : état du mod (index.d.ts), graphe du cache (cache.d.ts), vérification (verif.d.ts), agents installés (agents.d.ts)
+├── types/                 contrats : état du mod (index.d.ts), graphe du cache (cache.d.ts), vérification (verif.d.ts), agents installés (agents.d.ts), coffre Obsidian (coffre.d.ts)
 ├── docs/rd-graphe-cache/  conception et R&D du cache
 ├── docs/rd-v2/            conception et R&D du flow vérifié
 ├── docs/rd-v3/            R&D v3 : doctor, rapport, reprise, publication

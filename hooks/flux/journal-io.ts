@@ -2,7 +2,8 @@
 // le rapport de fin de flow. Pas de `$` ici : register.tsx passe un JournalCx (fluxCx).
 import type { EngineInterface } from 'claude-code'
 
-import type { Entry, Flow, FlowBudget, Lead } from '../../types'
+import type { CoffreJournal, Entry, Flow, FlowAgent, FlowBudget, Lead } from '../../types'
+import type { CoffreBilan } from '../../types/coffre'
 import type { CacheStats } from '../../types/cache'
 import type { VerifJournal } from '../../types/verif'
 import { budgetOfFlow, budgetPlanLine, ceilingOf, estimate, flowBudget, flowCost } from '../budget'
@@ -13,6 +14,7 @@ import type { Avale } from '../erreurs'
 import type { Gate } from '../verif/porte-base'
 import { mobileView } from '../verif/mobile-flux'
 import { webView } from '../verif/web-flux'
+import type { Papercut } from '../papercut'
 import { flowPapercutsOf, papercutFields, trajectoiresOf, type PapercutsEtat } from './papercuts-io'
 
 type $ = EngineInterface
@@ -47,7 +49,14 @@ function dateLine(d: Date): string {
 }
 
 /** Ajoute le flow fini au journal : durée, coût et sort de chaque agent, et la vérification, pour /revo-flow historique. */
-export async function journalize(cx: JournalCx, flow: Flow, lead: Lead, files: number, verifP: Promise<VerifJournal | undefined> = Promise.resolve(undefined)) {
+export async function journalize(
+  cx: JournalCx,
+  flow: Flow,
+  lead: Lead,
+  files: number,
+  verifP: Promise<VerifJournal | undefined> = Promise.resolve(undefined),
+  coffreP: Promise<CoffreBilan | undefined> = Promise.resolve(undefined),
+) {
   // Lu avant d'attendre la vérification : un flow suivant peut démarrer pendant.
   const papercuts = papercutFields(cx, flow)
   const entry: JournalEntry = {
@@ -60,20 +69,37 @@ export async function journalize(cx: JournalCx, flow: Flow, lead: Lead, files: n
     isStopped: flow.isStopped === true,
     files,
     lead: { modelId: lead.modelId, costUsd: lead.costUsd, tokens: total(lead.tokens) },
-    agents: flow.agents.map(a => ({
-      name: a.name,
-      model: a.model,
-      effort: a.effort,
-      status: a.status,
-      costUsd: a.costUsd,
-      tokens: total(a.tokens),
-      attempts: a.attempts ?? 1,
-      durationMs: a.startedAt !== undefined && a.endedAt !== undefined ? a.endedAt - a.startedAt : 0,
-    })),
+    agents: flow.agents.map(agentJournal),
   }
   const verif = await verifP.catch(() => undefined)
   const prev = await cx.store.get(JOURNAL_KEY)
-  await cx.store.set(JOURNAL_KEY, addToJournal(prev, { ...entry, ...(verif ? { verif } : {}), ...budgetFields(flow, lead), ...papercuts, ...legerField(flow) }))
+  const coffre = coffreField(await coffreP.catch(() => undefined))
+  await cx.store.set(JOURNAL_KEY, addToJournal(prev, { ...entry, ...(verif ? { verif } : {}), ...budgetFields(flow, lead), ...papercuts, ...legerField(flow), ...coffre }))
+}
+
+/** Le coffre dans le journal (v3.9) : notes servies, tokens injectés, note écrite (null : non écrite) ; absent sans coffre. */
+export function coffreField(b: CoffreBilan | undefined): { coffre?: CoffreJournal } {
+  return b ? { coffre: { servies: b.servies.length, injecte: b.injecte, ecrite: b.ecrite ?? null } } : {}
+}
+
+/** Le chemin du rapport d'un flow : ~/.claude/revo-flow/rapports/<titre>.md ; undefined sans dossier personnel. La note de flow le cite. */
+export function cheminRapport(home: string | undefined, flow: Pick<Flow, 'title'>): string | undefined {
+  if (!home) return undefined
+  return `${normalizePath(home)}/.claude/revo-flow/rapports/${slug(flow.title) || 'rapport'}.md`
+}
+
+/** Un agent dans le journal : modèle, effort, sort, coût, tokens, lancements et durée (0 s'il n'a pas commencé et fini). */
+function agentJournal(a: FlowAgent): JournalEntry['agents'][number] {
+  return {
+    name: a.name,
+    model: a.model,
+    effort: a.effort,
+    status: a.status,
+    costUsd: a.costUsd,
+    tokens: total(a.tokens),
+    attempts: a.attempts ?? 1,
+    durationMs: a.startedAt !== undefined && a.endedAt !== undefined ? a.endedAt - a.startedAt : 0,
+  }
 }
 
 /** Le mode léger dans le journal : présent seulement pour un flow léger. */
@@ -125,16 +151,23 @@ function rapportPorte(g: Gate | undefined) {
 /**
  * Le rapport de flow (rapportMarkdown) à côté des plans : ~/.claude/revo-flow/rapports/<titre>.md, écrit une fois la vérification connue.
  * Un flow arrêté n'a pas de rapport, sauf arrêté par le budget (le dossier est écrit quand même) ; le chemin est gardé dans le flow
- * (rapportFile) pour le bouton « rapport.md ».
+ * (rapportFile) pour le bouton « rapport.md ». Avec un coffre, la section « Coffre » attend son bilan (coffreP : la note de flow écrite).
  */
-export async function writeRapport(cx: JournalCx, flow: Flow, lead: Lead, verifP: Promise<VerifJournal | undefined>, g: Gate | undefined): Promise<string | undefined> {
+export async function writeRapport(
+  cx: JournalCx,
+  flow: Flow,
+  lead: Lead,
+  verifP: Promise<VerifJournal | undefined>,
+  g: Gate | undefined,
+  coffreP: Promise<CoffreBilan | undefined> = Promise.resolve(undefined),
+): Promise<string | undefined> {
   if (flow.isStopped && flow.arret !== 'budget') return undefined
   // Les papercuts et la trajectoire du flow (v3.7), lus avant d'attendre : un flow suivant peut démarrer pendant la vérification.
-  const papercuts = cx.opts.papercuts ? { papercuts: flowPapercutsOf(cx.papercuts, flow), trajectoires: trajectoiresOf(cx.papercuts, flow) } : {}
-  const home = await cx.home()
-  if (!home) return undefined
+  const papercuts = papercutsRapport(cx, flow)
+  const path = cheminRapport(await cx.home(), flow)
+  if (!path) return undefined
   const verif = await verifP.catch(() => undefined)
-  const date = dateLine(new Date(flow.endedAt ?? (await cx.now())))
+  const date = dateLine(new Date(await finDe(cx, flow)))
   const text = rapportMarkdown({
     flow,
     lead,
@@ -145,11 +178,26 @@ export async function writeRapport(cx: JournalCx, flow: Flow, lead: Lead, verifP
     cache: (await cx.lireStats())?.flow,
     ...(await rapportExtras(cx, flow, lead)),
     ...papercuts,
+    coffre: await coffreP.catch(() => undefined),
   })
-  const path = `${normalizePath(home)}/.claude/revo-flow/rapports/${slug(flow.title) || 'rapport'}.md`
   await cx.fs.write(path, text)
-  await cx.setFlow(f => (f.id === flow.id ? { ...f, rapportFile: path } : f))
+  await gardeRapport(cx, flow.id, path)
   return path
+}
+
+/** L'heure de fin du flow, sinon maintenant. */
+async function finDe(cx: JournalCx, flow: Flow): Promise<number> {
+  return flow.endedAt ?? (await cx.now())
+}
+
+/** Le chemin du rapport gardé dans le flow (rapportFile), pour le bouton « rapport.md ». */
+async function gardeRapport(cx: JournalCx, flowId: string, path: string): Promise<void> {
+  await cx.setFlow(f => (f.id === flowId ? { ...f, rapportFile: path } : f))
+}
+
+/** Les papercuts et la trajectoire du flow pour le rapport ; rien avec l'option papercuts à off. */
+function papercutsRapport(cx: JournalCx, flow: Flow): { papercuts?: Papercut[]; trajectoires?: ReturnType<typeof trajectoiresOf> } {
+  return cx.opts.papercuts ? { papercuts: flowPapercutsOf(cx.papercuts, flow), trajectoires: trajectoiresOf(cx.papercuts, flow) } : {}
 }
 
 /** Ce que le rapport reçoit en plus (v3.6) : les fichiers touchés hors du plan, le budget, la racine du dépôt (fichiers hors dépôt écartés). */

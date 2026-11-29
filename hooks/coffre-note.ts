@@ -187,7 +187,13 @@ function fichiersListes(f: unknown): string[] {
 
 const critereTexte = (c: { id?: unknown; verdict?: unknown } | undefined): string => ligne(c?.id) + ' ' + (a(CRITERE_TEXTE, texte(c?.verdict)) ?? 'sans verdict')
 
-/** Ce que revo-flow a constaté lui-même : porte, critères, durée, coût, fichiers modifiés, papercuts signalés. */
+/** Les notes du coffre servies au flow (brief, extraits, lire), en liens : ceux qui ne se résolvent pas deviendront du texte. */
+const notesConstatees = (notes: unknown): string[] => {
+  const n = uniq(lignes(notes).map(nomLien).filter(x => x !== ''))
+  return si(n.length, ['Notes du coffre servies : ' + n.map(x => '[[' + x + ']]').join(', ')])
+}
+
+/** Ce que revo-flow a constaté lui-même : porte, critères, durée, coût, notes du coffre servies, rapport, fichiers modifiés, papercuts. */
 function constate(e: NoteFlowEntree): string[] {
   const criteres = (Array.isArray(e.criteres) ? e.criteres : []).map(critereTexte)
   const points = [
@@ -195,6 +201,8 @@ function constate(e: NoteFlowEntree): string[] {
     ...si(criteres.length, ['Critères : ' + criteres.join(', ')]),
     ...si(ligne(e.duree), ['Durée : ' + ligne(e.duree)]),
     ...si(ligne(e.cout), ['Coût : ' + ligne(e.cout)]),
+    ...notesConstatees(e.notesLues),
+    ...si(ligne(e.rapport), ['Rapport du flow : `' + ligne(e.rapport).replace(/`/g, '') + '`']),
   ]
   return [...section('## Constaté par revo-flow', points), ...section('### Fichiers modifiés', fichiersListes(e.fichiers)), ...section('### Papercuts signalés', lignes(e.papercuts))]
 }
@@ -230,7 +238,7 @@ function liens(e: NoteFlowEntree, notes: string[], an: Annuaire): string[] {
 
 /**
  * Le texte de la note de flow, au « Modèle de note de flow » : frontmatter (type flow, tags, maj, projet, branche, verdict, cout, notes-lues,
- * sources), titre, « Constaté par revo-flow » (porte, critères, durée, coût, fichiers, papercuts : du calculé seulement), « Déclaré par
+ * sources), titre, « Constaté par revo-flow » (porte, critères, durée, coût, notes servies, rapport, fichiers, papercuts : du calculé seulement), « Déclaré par
  * l'orchestrateur » (résumé, fait, décisions, pièges de noter, présentés comme non vérifiés ; absent pour le filet, tagué flow/auto),
  * « Liens » (projet, notes utilisées, fiches du cache, hub). Un lien qui ne se résout pas dans l'index devient du texte ; tout passe au masque.
  */
