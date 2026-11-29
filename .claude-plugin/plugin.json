@@ -117,6 +117,30 @@
       "title": "Papercuts et agent bloqué",
       "description": "Activé : les sous-agents disposent de l'outil mcp__revo-flow__papercut pour signaler ce qui les gêne (option refusée, erreur silencieuse, doc fausse, test instable), avec ce qu'ils attendaient, ce qui s'est passé et leur contournement ; les signalements sont dédoublonnés et gardés par projet (50 au plus), les plus vus sont rappelés à l'orchestrateur et aux agents des flows suivants, et le rapport les liste. revo-flow suit aussi les appels d'outils de chaque agent : à 3 échecs de suite (ou la même erreur deux fois), un toast, la carte de l'agent marquée « semble bloqué » et un conseil ajouté au résultat de l'outil. /revo-flow papercuts les liste, /revo-flow papercuts clear les efface. Désactivé : ni outil, ni rappel, ni suivi des échecs.",
       "default": true
+    },
+    "coffre": {
+      "type": "string",
+      "title": "Coffre Obsidian",
+      "description": "Le ou les coffres Obsidian que revo-flow peut lire : chemins séparés par « ; », « ~/ » accepté (« ~/Obsidian/Cerveau ; ~/Obsidian/Veille »). Vide (par défaut) : l'intégration est éteinte, rien n'est lu ni proposé, revo-flow se comporte comme avant.",
+      "default": ""
+    },
+    "coffreEcriture": {
+      "type": "boolean",
+      "title": "Écriture dans le coffre",
+      "description": "Activé : revo-flow peut noter dans le coffre (une note par flow dans le dossier des notes de flow, et l'outil noter). Désactivé : le coffre reste en lecture seule. Sans effet si le coffre est vide.",
+      "default": true
+    },
+    "coffreDossier": {
+      "type": "string",
+      "title": "Dossier des notes de flow",
+      "description": "Le dossier, relatif au premier coffre, où revo-flow écrit ses notes de flow (« revo-flow/Flows » par défaut). Un chemin absolu ou qui sort du coffre est remplacé par le dossier par défaut. Sans effet si le coffre est vide.",
+      "default": "revo-flow/Flows"
+    },
+    "coffreExclus": {
+      "type": "string",
+      "title": "Dossiers du coffre exclus",
+      "description": "Les dossiers (ou notes) du coffre que revo-flow ne lit jamais, relatifs au coffre, séparés par « ; » (« Privé ; Journal »). .obsidian, .trash, .git et node_modules sont toujours exclus. Sans effet si le coffre est vide.",
+      "default": ""
     }
   }
 }

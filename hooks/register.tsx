@@ -107,6 +107,8 @@ import {
 } from './ui/views'
 import { brancheParDefaut, dossiersDuPush, mergeDenial, refusPrudent, type MergeContexte } from './merge'
 import { BUDGET_CHOIX, budgetAction, budgetAlert, budgetOption, budgetQuestion, budgetSegment, flowCost, raise } from './budget'
+import { coffreOptions } from './coffre'
+import type { CoffreOptions } from '../types/coffre'
 import { doctorText, isCodeMode, manifestsOf, pluginVersion, versionText, type DoctorInput } from './doctor'
 import { faitErreur, noteErreur, erreursDoctor, readErreurs, type Avale, type ErreurAvalee } from './erreurs'
 import { MANIFESTES, SONDES, detectCommands, flutterVersionTrap, fvmVersion, manifestPaths, needsConfirm, withoutCrap } from './verif/detect'
@@ -171,6 +173,8 @@ const opts = {
   budget: 'auto',
   /** Les papercuts (v3.7) : l'outil papercut, les papercuts connus dans les briefs, la trajectoire des agents et l'alerte d'agent bloqué. */
   papercuts: true,
+  /** Le coffre Obsidian (v3.9) : sans chemin, l'intégration est éteinte et revo-flow se comporte comme en 3.8.0. */
+  coffre: { chemins: [], ecriture: true, dossier: 'revo-flow/Flows', exclus: [] } as CoffreOptions,
 }
 
 /** Les erreurs avalées par les `.catch` de revo-flow, gardées dans le store (ERREURS_KEY) d'une session à l'autre : /revo-flow doctor les montre (hooks/erreurs.ts). */
@@ -1720,6 +1724,8 @@ function readOptions(o: PluginOptions) {
   opts.budget = budgetOption((o as { budget?: unknown }).budget)
   // Les papercuts et l'alerte d'agent bloqué (v3.7) : actifs par défaut.
   opts.papercuts = (o as { papercuts?: unknown }).papercuts !== false
+  // Le coffre Obsidian (v3.9) : vide par défaut, donc éteint.
+  opts.coffre = coffreOptions(o as Record<string, unknown>)
 }
 
 /**
@@ -1734,7 +1740,7 @@ async function doctorCommand($: $): Promise<string> {
   const agents = await loadAgents($).catch(avale('agents.chargement', []))
   // Le nom de la variable est écrit en clair : $.env.get n'accepte qu'un littéral (c'est CODE_MODE_ENV de doctor.ts).
   const codeMode = isCodeMode(await $.env.get('CLAUDE_CODE_EXPERIMENTAL_CODE_MODE').catch(() => undefined))
-  const common = { mode: opts.verif, crap: opts.crap, cache: opts.cache, agentsActif: opts.agents, agents, codeMode }
+  const common = { mode: opts.verif, crap: opts.crap, cache: opts.cache, agentsActif: opts.agents, agents, codeMode, coffre: opts.coffre }
   if (!ref) return rendre({ ...common, manifestes: [], commandes: [], confirmation: 'a-confirmer', stats: null, journal: 0, pieges: [] })
   const io = ioOf($)
   const graph = cacheEtat.graphCache.get(ref.cle)?.graph ?? (await loadGraph(io, ref).catch(avale('cache.graphe', null))) ?? (await buildMechanical(io, ref).catch(avale('cache.construction', null)))

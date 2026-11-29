@@ -118,7 +118,7 @@ function world(on: On, os: Os = WINDOWS, store: Record<string, unknown> = {}) {
   on('fs.stat', () => ({ value: { realPath: rootOf(os), kind: 'directory' } }) as never)
   // Les dossiers listés (fs.list), par clé diskKey : vides sauf ceux que le test remplit (agents installés).
   const lists: Record<string, { name: string; kind: string }[]> = {}
-  on('fs.list', (_$, e) => ({ value: lists[diskKey(e.path)] ?? [] }) as never)
+  on('fs.list', (_$, e) => (accessed.push(`list ${diskKey(e.path)}`), { value: lists[diskKey(e.path)] ?? [] }) as never)
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
   on('session.usage', () => ({ value: { rateLimits: [], context: { window: 200000 } } }) as never)
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
@@ -136,12 +136,14 @@ function world(on: On, os: Os = WINDOWS, store: Record<string, unknown> = {}) {
   // les clés sont celles de diskKey, la même pour un chemin Windows ou macOS.
   const disk: Record<string, string> = {}
   const at = diskKey
-  on('fs.read', (_$, e) => (at(e.path) in disk ? { value: disk[at(e.path)]! } : { deny: `ENOENT ${e.path}` }) as never)
+  // Les chemins que revo-flow lit, teste ou liste : le test « coffre vide » vérifie qu'ils sont les mêmes qu'en 3.8.0.
+  const accessed: string[] = []
+  on('fs.read', (_$, e) => (accessed.push(`read ${at(e.path)}`), at(e.path) in disk ? { value: disk[at(e.path)]! } : { deny: `ENOENT ${e.path}` }) as never)
   on('fs.write', (_$, e) => {
     disk[at(e.path)] = e.text
     return { value: undefined } as never
   })
-  on('fs.exists', (_$, e) => ({ value: at(e.path) in disk }) as never)
+  on('fs.exists', (_$, e) => (accessed.push(`exists ${at(e.path)}`), { value: at(e.path) in disk }) as never)
   const registered: string[] = []
   on('tool.register', (_$, e) => {
     registered.push((e as unknown as { name: string }).name)
@@ -251,6 +253,7 @@ function world(on: On, os: Os = WINDOWS, store: Record<string, unknown> = {}) {
     toasts,
     aborted,
     registered,
+    accessed,
     disk,
     states,
     tracked,
@@ -990,6 +993,28 @@ test('cache désactivé : ni outil, ni brief, ni consigne sur le cache', { optio
   await spawn($, 'Front panier')
   expect(w.prompts[0]).not.toMatch(/mcp__revo-flow__cache/)
 })
+
+/** Ce qu'un flow lancé montre au dehors : outils, contexte envoyé, toasts, accès disque (le 1er outil/le 1er toast compris). */
+async function traceFlow($: Engine, w: ReturnType<typeof world>) {
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  const r = await launch($, w)
+  return { registered: [...w.registered], context: r.context ?? [], toasts: [...w.toasts], accessed: [...w.accessed] }
+}
+/** La trace du flow en 3.8.0 (option coffre absente) : les deux tests suivants la comparent à la leur. */
+let traceSansCoffre: Awaited<ReturnType<typeof traceFlow>> | undefined
+
+for (const [nom, options] of [['option absente', {}], ['coffre ""', { coffre: '' }], ['coffre « ;  »', { coffre: '  ;  ' }]] as const) {
+  test(`coffre vide : revo-flow se comporte comme en 3.8.0 (${nom})`, { options }, async ($, on) => {
+    const t = await traceFlow($, world(on))
+    expect(t.registered).not.toContain('coffre')
+    expect([...t.registered, ...t.toasts, ...t.context].join('\n')).not.toMatch(/coffre|Obsidian/i)
+    expect(t.accessed.join('\n')).not.toMatch(/coffre|Obsidian/i)
+    expect(t.toasts).toEqual([])
+    if (nom === 'option absente') traceSansCoffre = t
+    // Joués dans l'ordre, les deux suivants comparent toute leur trace à celle de l'option absente ; lancés seuls, les assertions ci-dessus suffisent.
+    if (traceSansCoffre) expect(t).toEqual(traceSansCoffre)
+  })
+}
 
 test('/revo-flow cache clear sans graphe : réponse propre, rien supprimé', async ($, on) => {
   const w = world(on)
