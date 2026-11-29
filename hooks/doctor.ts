@@ -3,6 +3,7 @@
 // Du texte aligné comme la maquette, pas de Markdown.
 import type { AgentDef } from '../types/agents'
 import type { CacheStats } from '../types/cache'
+import type { CoffreOptions } from '../types/coffre'
 import type { ProjetVerif, VerifCommande, VerifMode, VerifOutil } from '../types/verif'
 import { CRAP_SEUIL } from './verif/crap'
 import { commandLabel } from './verif/detect'
@@ -37,6 +38,8 @@ export type DoctorInput = {
   crap: boolean
   cache: boolean
   agentsActif: boolean
+  /** Les options du coffre Obsidian (v3.9) ; absent ou sans chemin = « désactivé ». */
+  coffre?: CoffreOptions
   /** computeStats du graphe ; null = pas de graphe. */
   stats: CacheStats | null
   /** Flows au journal du graphe (graph.journal). */
@@ -179,6 +182,20 @@ function cacheLine(input: DoctorInput): string {
   return ligne('Cache', `graphe de ${plural(s.fichiers, 'fichier')}, ${plural(s.features, 'fiche')}, ${plural(input.journal, 'flow')} au journal${fin}`)
 }
 
+/** Le nom du dossier d'un chemin de coffre (« ~/Obsidian/Cerveau » → « Cerveau »), sans lire le disque. */
+const nomCoffre = (chemin: string): string => chemin.split(/[\\/]/).filter(Boolean).pop() ?? chemin
+
+/** La rubrique Coffre (v3.9) : désactivé sans chemin, sinon les coffres et le mode d'écriture. Aucune lecture disque. */
+export function coffreLines(c: CoffreOptions | undefined): string[] {
+  return [ligne('Coffre', c && c.chemins.length ? coffreDetail(c) : 'désactivé')]
+}
+
+/** Les coffres par leur nom de dossier, puis écriture dans le dossier des notes de flow ou lecture seule. */
+function coffreDetail(c: CoffreOptions): string {
+  const fin = c.ecriture ? `écriture dans ${c.dossier}` : 'lecture seule'
+  return `${c.chemins.map(nomCoffre).join(', ')} · ${fin}`
+}
+
 /** La rubrique Agents : combien, d'où, et s'ils sont proposés au plan. */
 function agentsLine(input: DoctorInput): string {
   if (!input.agentsActif) return ligne('Agents', 'option agents désactivée : rien n\'est lu ni proposé, general-purpose comme avant')
@@ -276,6 +293,7 @@ export function doctorText(input: DoctorInput): string {
   lignes.push(baseLine(input))
   lignes.push(cacheLine(input))
   lignes.push(agentsLine(input))
+  lignes.push(...coffreLines(input.coffre))
   // Un projet a l'une ou l'autre : la rubrique Mobile remplace la rubrique Web quand une app mobile est détectée.
   if (input.mobile?.app || (input.mobile && !input.web)) lignes.push(...mobileLines(input.mobile))
   else if (input.web) lignes.push(...webLines(input.web))

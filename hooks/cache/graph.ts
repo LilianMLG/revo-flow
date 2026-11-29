@@ -397,11 +397,12 @@ const NOT_SUM =
   /^(eslint|prettier|tslint|jshint|istanbul|c8\b|biome-ignore|deno-|@ts-|@jsx|@vitest|@vite|@flow|@license|@preserve|@format|globals?\b|ignore_for_file|ignore:|coverage:|copyright|©|\(c\)|spdx|#?(end)?region\b|todo\b|fixme\b|<reference\b|(auto-?)?generated\b|do not (edit|modify)|ne pas modifier)/i
 
 /** Coupe à SUM_MAX caractères sur une fin de mot, avec « … ». */
-function clipSum(s: string): string {
-  if (s.length <= SUM_MAX) return s
-  const cut = s.slice(0, SUM_MAX - 1)
+/** Coupe un résumé à max caractères (SUM_MAX par défaut), au dernier espace s'il tombe après la moitié, ponctuation finale retirée, « … » ajouté. */
+export function clipSum(s: string, max = SUM_MAX): string {
+  if (s.length <= max) return s
+  const cut = s.slice(0, max - 1)
   const sp = cut.lastIndexOf(' ')
-  return `${(sp > SUM_MAX / 2 ? cut.slice(0, sp) : cut).replace(/[\s,;:.(«—–-]+$/u, '')}…`
+  return `${(sp > max / 2 ? cut.slice(0, sp) : cut).replace(/[\s,;:.(«—–-]+$/u, '')}…`
 }
 
 /** Le texte d'un commentaire sans ses marques (/**, *, //, ///) ; les tags JSDoc (@param…) et ce qui les suit sont retirés. */

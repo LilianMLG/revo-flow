@@ -2,10 +2,11 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { CODE_MODE_ENV, doctorText, isCodeMode, manifestsOf, pluginVersion, versionText, type DoctorInput } from '../hooks/doctor'
+import { CODE_MODE_ENV, coffreLines, doctorText, isCodeMode, manifestsOf, pluginVersion, versionText, type DoctorInput } from '../hooks/doctor'
 import { detectCommands } from '../hooks/verif/detect'
 import { computeStats } from '../hooks/cache/graph'
 import type { AgentDef } from '../types/agents'
+import type { CoffreOptions } from '../types/coffre'
 import type { Graph } from '../types/cache'
 import type { MobileDispo } from '../hooks/verif/mobile'
 import type { WebDispo } from '../hooks/verif/web'
@@ -139,6 +140,22 @@ describe('doctorText : projet reconnu', () => {
   test('verif en observateur ou coupée : la ligne Porte le dit', () => {
     expect(find(doctorText(complet({ mode: 'observer' })), 'Porte')).toMatch(/observer \(affiche, ne bloque jamais\)/)
     expect(find(doctorText(complet({ mode: 'off' })), 'Porte')).toBe('Porte        désactivée (option verif) : aucune vérification ne sera lancée')
+  })
+})
+
+describe('doctorText : la rubrique Coffre', () => {
+  const coffre = (over: Partial<CoffreOptions> = {}): CoffreOptions => ({ chemins: ['/Users/x/Obsidian/Cerveau', 'C:\\Obsidian\\Veille'], ecriture: true, dossier: 'revo-flow/Flows', exclus: [], ...over })
+
+  test('sans coffre (absent, vide) : désactivé', () => {
+    expect(coffreLines(undefined)).toEqual(['Coffre       désactivé'])
+    expect(coffreLines(coffre({ chemins: [] }))).toEqual(['Coffre       désactivé'])
+    expect(find(doctorText(complet()), 'Coffre')).toBe('Coffre       désactivé')
+    expect(find(doctorText(complet({ coffre: coffre({ chemins: [] }) })), 'Coffre')).toBe('Coffre       désactivé')
+  })
+
+  test('avec coffres : leurs noms, puis écriture dans le dossier ou lecture seule', () => {
+    expect(coffreLines(coffre())).toEqual(['Coffre       Cerveau, Veille · écriture dans revo-flow/Flows'])
+    expect(find(doctorText(complet({ coffre: coffre({ ecriture: false }) })), 'Coffre')).toBe('Coffre       Cerveau, Veille · lecture seule')
   })
 })
 
