@@ -1034,6 +1034,7 @@ function porteCx($: $): PorteCx {
     lirePersiste: () => read($, verifFlowA),
     flow: () => read($, flowA),
     entrees: () => read($, entries),
+    racineProjet: () => projectRoot($),
     graphe: cle => cacheEtat.graphCache.get(cle)?.graph,
     graphOf: (ref, opt) => graphOf(cacheIo($), ref, opt),
     saveVerif: (ref, change) => saveVerif(cacheIo($), ref, change),

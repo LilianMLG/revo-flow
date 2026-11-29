@@ -43,6 +43,7 @@ function monde(os: Os, fichiers: Record<string, string> = {}) {
     flow: flowDe() as Flow | null,
     gate: GATE as Gate | undefined,
     entrees: [] as Entry[],
+    racineProjet: undefined as string | undefined,
     echecEcriture: false,
     ecris(rel: string, t: string) {
       disque.set(diskKey(`${racine}/${rel}`), t)
@@ -107,6 +108,7 @@ function monde(os: Os, fichiers: Record<string, string> = {}) {
     cache: { learned: { flowId: '', features: [] as string[] } },
     entrees: () => Promise.resolve(m.entrees),
     gate: () => m.gate,
+    racineProjet: () => Promise.resolve(m.racineProjet),
   } as unknown as CoffreNoteCx
   return { ...m, cx, m }
 }
@@ -181,6 +183,21 @@ for (const os of OSES) {
     expect(await ecrireNoteFlow(x.cx, flowDe(), LEAD, Promise.resolve(VERT))).toBe(`${x.racine}/${DOSSIER}/${DATE} Code promo panier (2).md`)
     expect(x.lis(`${DOSSIER}/${NOTE}`)).toBe('ancienne')
     expect(await ecrireNoteFlow(x.cx, flowDe(), LEAD, Promise.resolve(VERT))).toBe(`${x.racine}/${DOSSIER}/${DATE} Code promo panier (3).md`)
+  })
+
+  test(`fichiers modifiés relatifs à la racine du dépôt, pas au chemin court ; ceux d'ailleurs écartés (${os.nom})`, async () => {
+    const w = monde(os, { 'a.md': 'a' })
+    const depot = normalizePath(native(os, 'Documents', 'Dev APP', 'revo-flow'))
+    w.m.racineProjet = depot
+    w.m.entrees = [
+      { path: native(os, 'Documents', 'Dev APP', 'revo-flow', 'README.md'), rel: 'Dev APP/revo-flow/README.md' },
+      { path: native(os, 'Documents', 'Dev APP', 'revo-flow', 'hooks', 'coffre.ts'), rel: 'revo-flow/hooks/coffre.ts' },
+      { path: native(os, '.claude', 'plans', 'plan.md'), rel: '.claude/plans/plan.md' },
+    ] as Entry[]
+    await ecrireNoteFlow(w.cx, flowDe(), LEAD, Promise.resolve(VERT))
+    const note = w.lis(`${DOSSIER}/${NOTE}`)!
+    expect(note).toMatch(/### Fichiers modifiés\n\n- README\.md\n- hooks\/coffre\.ts\n/)
+    expect(note).not.toMatch(/Dev APP|plan\.md/)
   })
 
   test(`hub « Flows revo-flow » créé au premier flow, puis complété en tête (${os.nom})`, async () => {
