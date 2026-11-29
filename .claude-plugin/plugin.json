@@ -88,6 +88,17 @@
       "description": "Activée : revo-flow refuse toute commande de Claude (Bash ou PowerShell, dans un flow ou non, orchestrateur, sous-agents et suivi /ship compris) qui fusionnerait une PR ou une MR (gh pr merge, glab mr merge, API REST ou GraphQL de merge), armerait l'auto-merge (gh pr merge --auto, merge_when_pipeline_succeeds, option de push GitLab) ou pousserait sur la branche par défaut (main, master, origin/HEAD, --all, --mirror). Le merge reste à vous, depuis GitHub ou GitLab. C'est une deuxième barrière : la vraie garantie est la protection de branche côté serveur. Désactivée : aucune garde.",
       "default": true
     },
+    "garde": {
+      "type": "string",
+      "title": "Garde-fous du flow",
+      "description": "Pendant un flow (orchestrateur et sous-agents), revo-flow repère trois familles d'appels : la lecture d'un fichier de secrets (.env, clés, ~/.claude/*.json), une commande destructive (git push --force, git reset --hard, git clean -fdx, rm -r hors du dépôt, DROP TABLE, curl | sh) et une écriture hors du dépôt. avertir : un toast signale l'appel, qui passe ; refuser : l'appel est refusé avec le motif ; off : aucune garde. Les déclenchements sont comptés au journal et listés au rapport. Au mieux : une commande détournée peut passer. Hors flow, rien n'est gardé.",
+      "default": "avertir",
+      "options": [
+        "avertir",
+        "refuser",
+        "off"
+      ]
+    },
     "livraison": {
       "type": "boolean",
       "title": "Livraison (PR ou MR en fin de flow)",

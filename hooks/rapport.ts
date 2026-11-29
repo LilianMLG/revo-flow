@@ -1,6 +1,6 @@
 // Le rapport de flow (docs/rd-v3 §2.4) : un markdown écrit en fin de flow, à côté du plan, qui sert de description de MR.
 // Pur : une mise en forme de ce que le flow sait déjà (agents, fichiers, porte, critères, cache), aucune collecte.
-import type { ArchiView, CacheStats, Critere, CritereVerdict, Entry, Flow, Lead, MobileView, VerifErreur, VerifJournal, VerifResultat, WebView } from '../types'
+import type { ArchiView, CacheStats, Critere, CritereVerdict, Entry, Flow, GardeDeclenchement, Lead, MobileView, VerifErreur, VerifJournal, VerifResultat, WebView } from '../types'
 import type { CoffreBilan, CoffreRaison } from '../types/coffre'
 import { BUDGET_HONNETETE, type BudgetJournal } from './budget'
 import { MODELS, ecartAgentText, euros, fmt, fmtDuration, modelLabel, total } from './lib'
@@ -200,6 +200,17 @@ function perimetreSection(horsPlan: RapportInput['horsPlan']): string[] {
   return ['## Périmètre', '', ...liste.flatMap(h => [`Hors plan, touché quand même : ${h.fichiers.join(', ')} (agent ${h.agent})`, ''])]
 }
 
+const GARDE_NOM: Record<GardeDeclenchement['famille'], string> = { secrets: 'secrets', destructif: 'destructif', 'hors-depot': 'hors dépôt' }
+
+/** Un déclenchement de la garde : « - secrets, refusé : lecture du fichier… (agent X) ». */
+const gardeLigne = (d: GardeDeclenchement) => `- ${GARDE_NOM[d.famille]}, ${d.refuse ? 'refusé' : 'signalé (passé)'} : ${d.motif} (agent ${d.agent})`
+
+/** 2 ter. Les garde-fous (v3.10) : les appels que la garde a signalés ou refusés pendant le flow ; pas de section sans déclenchement. */
+function gardeSection(garde: Flow['garde']): string[] {
+  if (!garde?.length) return []
+  return ['## Garde-fous', '', ...garde.map(gardeLigne), '']
+}
+
 /** Le verdict de la porte : « non vérifié (porte en panne : flutter-test : délai dépassé (10 min 00)) » quand elle n'a pas pu juger (v3.6). */
 function verdictText(verif: VerifJournal): string {
   return verif.etat === 'non-verifie' && verif.pannes?.length && !verif.nouvelles ? `non vérifié (porte en panne : ${verif.pannes.join(' ; ')})` : ETAT[verif.etat]
@@ -381,6 +392,7 @@ export function rapportMarkdown(input: RapportInput): string {
     ...planSection(flow),
     ...filesSection(flow, entries, ecartes),
     ...perimetreSection(horsPlan),
+    ...gardeSection(flow.garde),
     ...gateSection(verif, porte),
     ...criteriaSection(criteres, verdicts, web, mobile),
     ...archiSection(archi, flow.leger),

@@ -1,5 +1,5 @@
 /** La logique pure du flow : plan, appariement des agents, tâches et progression, consignes, tokens et coûts, journal. */
-import type { Critere, Effort, Flow, FlowAgent, FlowTask, ModelKey, Phase, TaskKind, TaskStatus, Tally, VerifJournal } from '../types'
+import type { Critere, Effort, Flow, FlowAgent, FlowTask, GardeJournal, ModelKey, Phase, TaskKind, TaskStatus, Tally, VerifJournal } from '../types'
 import type { BudgetJournal } from './budget'
 import { PAPERCUT_BRIEF, REPONSE_BORNEE } from './papercut'
 import { parseCriteres } from './verif/garde'
@@ -1100,6 +1100,8 @@ export type JournalEntry = {
   echecsOutils?: number
   /** Le flow est passé en mode léger : porte seule, sans revue d'architecture. */
   leger?: true
+  /** La garde (v3.10) : appels signalés et refus par famille ; absente avec l'option garde à off. */
+  garde?: GardeJournal
 }
 
 /** Au plus autant de flows gardés dans le journal. */

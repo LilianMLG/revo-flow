@@ -123,6 +123,7 @@ import { keepCapture, webDispo } from './verif/web-flux'
 import { MOBILE_TOOL, mobileActionTool, mobileDispo } from './verif/mobile-flux'
 import { resumedFlow, snapshotKey, snapshotOf, type FlowSnapshot } from './reprise'
 import { livraisonDispo, livrer, type LivraisonCx } from './flux/livraison-io'
+import { GARDE_OUTILS, ajouteGarde, gardeDenial, gardeOption, type GardeCx, type GardeEvent, type GardeMode } from './flux/garde-io'
 import { JOURNAL_KEY, journalize, planBudget, writePlanFile, writeRapport, type JournalCx } from './flux/journal-io'
 import { agentPapercuts, creePapercutsEtat, papercutTool, papercutsCommand, rearmTrajectoire, startPapercuts, stewardCommand, trackTrajectoire, type PapercutsCx } from './flux/papercuts-io'
 import { offerResume, repriseConsignes, type RepriseCx } from './flux/reprise-io'
@@ -166,6 +167,8 @@ const opts = {
   web: 'extension' as 'extension' | 'devtools' | 'off',
   mobile: 'appareil' as 'appareil' | 'mcp' | 'off',
   gardeMerge: true,
+  /** Les garde-fous du flow (v3.10) : avertir (toast, l'appel passe), refuser (l'appel est refusé), off. */
+  garde: 'avertir' as GardeMode,
   /** La livraison (v3.4) : proposer la PR en fin de flow vérifié. */
   livraison: true,
   /** La revue d'architecture obligatoire du vérificateur (v3.2). */
@@ -1203,6 +1206,20 @@ const isGelActive = () => !!gate && (gate.gel.length > 0 || testerAgents.size > 
 
 const GEL_ERROR = 'revo-flow : le contrôle des tests gelés a échoué ; modification refusée par prudence, réessaie.'
 
+/** Les accès des garde-fous (flux/garde-io.ts) au moteur et à l'état de ce module ; le mode est celui de l'option au moment de l'appel. */
+function gardeCx($: $): GardeCx {
+  return {
+    mode: opts.garde,
+    flow: async () => (await read($, flowA)) ?? undefined,
+    racine: () => projectRoot($),
+    home: () => ioOf($).home(),
+    scratchpadDir: async () => (await $.session.info()).scratchpadDir,
+    noms: async dossier => (await $.fs.list(dossier)).map(x => x.name),
+    toast: text => $.ui.toast(text),
+    noter: d => setFlow($, f => ajouteGarde(f, d)),
+  }
+}
+
 /** Les commandes confirmées du projet, telles que le vérificateur peut les lancer (argv) : sans la commande crap ni les flags de couverture ('{sorties}'). */
 const confirmedArgv = () => (gate ? withoutCrap(verifOfGraph(cacheEtat.graphCache.get(gate.ref.cle)?.graph.projet.verif, opts.crap)?.commandes ?? []).map(c => c.argv) : [])
 
@@ -1785,6 +1802,8 @@ function readOptions(o: PluginOptions) {
   opts.mobile = mobile === 'mcp' || mobile === 'off' ? mobile : 'appareil'
   // La garde anti-merge (v3.3) : active par défaut.
   opts.gardeMerge = (o as { gardeMerge?: unknown }).gardeMerge !== false
+  // Les garde-fous du flow (v3.10) : secrets, commandes destructives, écritures hors du dépôt ; avertir par défaut.
+  opts.garde = gardeOption((o as { garde?: unknown }).garde)
   // La livraison (v3.4) : la PR proposée en fin de flow vérifié, active par défaut.
   opts.livraison = (o as { livraison?: unknown }).livraison !== false
   // La revue d'architecture (v3.2) : obligatoire par défaut, à chaque flow vérifié.
@@ -2492,6 +2511,16 @@ export const register: Register = (on, options) => {
     const deny = await editDenial(porteCx($), e)
     return deny ? { deny } : next(e)
   }).catch(($, e, next) => (isGelActive() ? { deny: GEL_ERROR } : next(e)))
+
+  // Les garde-fous (v3.10) : pendant un flow, une lecture de secrets, une commande destructive ou une écriture hors du dépôt est signalée
+  // (avertir : toast, l'appel passe) ou refusée (refuser). Ouvert : un plantage du contrôle laisse passer l'appel.
+  on('tool.call', { tool: GARDE_OUTILS }, async ($, e, next) => {
+    const deny = await gardeDenial(gardeCx($), e as unknown as GardeEvent)
+    return deny ? { deny } : next(e)
+  }).catch(($, e, next) => {
+    avale('garde.flow')('plantage du hook, appel laissé passer')
+    return next(e)
+  })
 
   // La porte de fin (§2 étapes 10 à 12) : la fin de tour de l'orchestrateur en conclusion attend la porte. Sans .catch qui
   // refuse : un plantage laisse finir (porte ouverte), et le flow est marqué « non vérifié (erreur de revo-flow) ».

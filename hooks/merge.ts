@@ -284,13 +284,13 @@ function lire(command: string, ps = false): Lecture {
 export const segments = (command: string, shell: MergeContexte['shell'] = 'bash'): string[][] => lire(command, shell === 'powershell').segments
 
 /** « /usr/local/bin/gh », « C:\tools\gh.exe », « GH » → « gh ». */
-const programme = (mot: string) =>
+export const programme = (mot: string) =>
   (mot.split(/[\\/]/).pop() ?? '')
     .toLowerCase()
     .replace(/\.(exe|cmd|bat)$/, '')
 
 /** L'indice du programme du segment : après les affectations (X=1), les enveloppes (sudo, env, xargs, timeout…) et leurs options. */
-function debutCommande(mots: string[]): number {
+export function debutCommande(mots: string[]): number {
   let i = 0
   while (i < mots.length) {
     const m = mots[i]!
