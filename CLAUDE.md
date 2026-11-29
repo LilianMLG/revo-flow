@@ -2,7 +2,7 @@
 
 ## Contexte du mainteneur (Obsidian)
 
-Au début de chaque demande, si `~/Obsidian/Cerveau` existe sur la machine (jamais en CI ni chez un contributeur qui n'a pas ce coffre), lire avant de répondre ou de planifier :
+Au début de chaque demande, si `~/Obsidian/Cerveau` existe sur la machine (jamais en CI ni chez un contributeur qui n'a pas ce coffre), si l'agent `cerveau-lilian` existe (`~/.claude/agents/cerveau-lilian.md`), le lancer d'abord, en éclaireur en lecture seule avant le plan, avec la demande : il rend le contexte utile, à la place de ta propre lecture. À la fin d'un flow, le rappeler en mode noter pour y écrire ce qui doit durer. Sans lui, repli : lire directement, avant de répondre ou de planifier :
 
 - `Cerveau/Moi/Guide pour répondre à Lilian.md`, déjà chargé par `~/.claude/CLAUDE.md`.
 - `Cerveau/revo-flow/revo-flow.md`, puis les notes liées au sujet. Pour l'intégration Obsidian : `Intégration Obsidian.md` et `US intégration Obsidian.md`.
