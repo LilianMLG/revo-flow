@@ -4,8 +4,9 @@ import type { On } from 'claude-code'
 
 import { enClair, rapportMarkdown, type RapportInput } from '../hooks/rapport'
 import { cheminRapport, coffreField } from '../hooks/flux/journal-io'
+import { gardeJournal } from '../hooks/flux/garde-io'
 import { fmt } from '../hooks/lib'
-import type { Entry, Flow, Lead, VerifJournal, WebView } from '../types'
+import type { Entry, Flow, FlowAgent, GardeDeclenchement, Lead, VerifJournal, WebView } from '../types'
 import { OSES, WINDOWS, diskKey, native, type Os } from './helpers/os'
 
 const rootOf = (os: Os) => native(os, 'Documents', 'Front', 'ui-vel')
@@ -351,6 +352,16 @@ test('rapportMarkdown : rapport complet, les six sections', () => {
   expect(md).toContain('8,4k tokens évités')
 })
 
+test('rapportMarkdown : l’écart entre prévu et observé d’un agent est marqué', () => {
+  const [front, api] = FLOW.agents
+  const observe = (observe: FlowAgent['observe']) => rapportMarkdown({ ...BASE, flow: { ...FLOW, agents: [{ ...front!, observe }, api!] } })
+  expect(observe({ modele: 'claude-opus-5-5', effort: 'high' })).toContain('⚠ écart : prévu Sonnet 5.5 medium, observé Opus 5.5 high')
+  expect(observe({ modele: 'claude-sonnet-5-5', effort: 'medium' })).not.toContain('⚠ écart')
+  expect(observe({ modele: 'claude-sonnet-5-5', effort: 'medium' })).toContain('observé : Sonnet 5.5 medium')
+  expect(observe({ modele: 'claude-sonnet-5-5', effort: 'low', propre: true })).toContain('observé : Sonnet 5.5 low (effort propre)')
+  expect(rapportMarkdown(BASE)).not.toContain('⚠ écart')
+})
+
 test('rapportMarkdown : sans porte, sans critères, sans fichiers ni cache, chaque section dit son absence', () => {
   const md = rapportMarkdown({ ...BASE, entries: [] })
   for (const s of SECTIONS) expect(md).toContain(s)
@@ -656,4 +667,28 @@ test('journal : coffre { servies, injecte, ecrite } absent sans coffre ; cheminR
   expect(cheminRapport(undefined, FLOW)).toBe(undefined)
   expect(cheminRapport('C:\\Users\\x', { title: 'Code promo !' })).toBe('C:/Users/x/.claude/revo-flow/rapports/code-promo.md')
   expect(cheminRapport('/Users/x', { title: '!!' })).toBe('/Users/x/.claude/revo-flow/rapports/rapport.md')
+})
+
+const DECLENCHEMENTS: GardeDeclenchement[] = [
+  { famille: 'secrets', motif: 'lecture du fichier de secrets « .env »', agent: 'Front panier', refuse: true },
+  { famille: 'destructif', motif: '« git push --force » réécrit l\'historique distant', agent: 'orchestrateur', refuse: false },
+  { famille: 'hors-depot', motif: 'écriture hors du dépôt : « /tmp/x.txt »', agent: 'API promo', refuse: false },
+  { famille: 'secrets', motif: 'lecture du fichier de secrets « id_rsa »', agent: 'API promo', refuse: true },
+]
+
+test('rapportMarkdown : « Garde-fous » liste famille, motif, agent et sort, entre Périmètre et Vérification ; absente sans déclenchement', () => {
+  const md = rapportMarkdown({ ...BASE, flow: { ...FLOW, garde: DECLENCHEMENTS } })
+  expect(md).toContain('## Garde-fous\n\n- secrets, refusé : lecture du fichier de secrets « .env » (agent Front panier)\n')
+  expect(md).toContain("- destructif, signalé (passé) : « git push --force » réécrit l'historique distant (agent orchestrateur)")
+  expect(md).toContain('- hors dépôt, signalé (passé) : écriture hors du dépôt : « /tmp/x.txt » (agent API promo)')
+  expect(md.indexOf('## Garde-fous')).toBeGreaterThan(md.indexOf('## Fichiers modifiés'))
+  expect(md.indexOf('## Garde-fous')).toBeLessThan(md.indexOf('## Vérification (porte)'))
+  expect(rapportMarkdown({ ...BASE, flow: { ...FLOW, garde: [] } })).toBe(rapportMarkdown(BASE))
+  expect(rapportMarkdown(BASE)).not.toContain('Garde-fous')
+})
+
+test('journal : garde { avertis, refus par famille } compte les appels signalés et les refus', () => {
+  expect(gardeJournal(undefined)).toEqual({ avertis: 0, refus: { secrets: 0, destructif: 0, horsDepot: 0 } })
+  expect(gardeJournal(DECLENCHEMENTS)).toEqual({ avertis: 2, refus: { secrets: 2, destructif: 0, horsDepot: 0 } })
+  expect(gardeJournal([{ famille: 'hors-depot', motif: 'm', agent: 'a', refuse: true }, { famille: 'destructif', motif: 'm', agent: 'a', refuse: true }]).refus).toEqual({ secrets: 0, destructif: 1, horsDepot: 1 })
 })

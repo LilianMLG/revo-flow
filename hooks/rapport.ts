@@ -1,9 +1,9 @@
 // Le rapport de flow (docs/rd-v3 §2.4) : un markdown écrit en fin de flow, à côté du plan, qui sert de description de MR.
 // Pur : une mise en forme de ce que le flow sait déjà (agents, fichiers, porte, critères, cache), aucune collecte.
-import type { ArchiView, CacheStats, Critere, CritereVerdict, Entry, Flow, Lead, MobileView, VerifErreur, VerifJournal, VerifResultat, WebView } from '../types'
+import type { ArchiView, CacheStats, Critere, CritereVerdict, Entry, Flow, GardeDeclenchement, Lead, MobileView, VerifErreur, VerifJournal, VerifResultat, WebView } from '../types'
 import type { CoffreBilan, CoffreRaison } from '../types/coffre'
 import { BUDGET_HONNETETE, type BudgetJournal } from './budget'
-import { MODELS, euros, fmt, fmtDuration, total } from './lib'
+import { MODELS, ecartAgentText, euros, fmt, fmtDuration, modelLabel, total } from './lib'
 import { papercutRapport, type Papercut } from './papercut'
 import { dureeText } from './verif/report'
 
@@ -153,6 +153,15 @@ function enClairSection(input: RapportInput): string[] {
   return ['## En clair', '', ...lines.map((l, i) => (i < lines.length - 1 ? `${l}  ` : l)), '']
 }
 
+/** La ligne d'écart d'un agent entre le plan et ce que ses requêtes ont porté ; rien sans écart. */
+function ecartLigne(a: Flow['agents'][number]): string[] {
+  const o = a.observe
+  if (!o) return []
+  const vu = `${modelLabel(o.modele)}${o.effort !== undefined ? ` ${o.effort}` : ''}${o.propre ? ' (effort propre)' : ''}`
+  const t = ecartAgentText(a)
+  return [`observé : ${vu}`, '', ...(t ? [`⚠ écart : ${t}`, ''] : [])]
+}
+
 /** 1. La demande et le plan : chaque agent, son modèle, son effort et ses tâches (✓ faite). */
 function planSection(flow: Flow): string[] {
   const tasks = flow.agents.reduce((n, a) => n + a.tasks.length, 0)
@@ -161,7 +170,7 @@ function planSection(flow: Flow): string[] {
   if (flow.summary) out.push(flow.summary, '')
   out.push(`**${plural(flow.agents.length, 'agent', 'agents')} · ${done}/${tasks} ${tasks > 1 ? 'tâches faites' : 'tâche faite'}**`, '')
   for (const a of flow.agents) {
-    out.push(`### ${a.name}`, '', `${MODELS[a.model].label} · effort ${a.effort} · ${a.subagentType} · ${a.status}`, '')
+    out.push(`### ${a.name}`, '', `${MODELS[a.model].label} · effort ${a.effort} · ${a.subagentType} · ${a.status}`, '', ...ecartLigne(a))
     out.push(...a.tasks.map((t, i) => `${i + 1}. ${t.status === 'completed' ? '✓' : '○'} ${t.title} \`${t.kind}\``), '')
   }
   if (!flow.agents.length) out.push('*Aucun agent dans ce plan.*', '')
@@ -189,6 +198,17 @@ function perimetreSection(horsPlan: RapportInput['horsPlan']): string[] {
   const liste = (horsPlan ?? []).filter(h => h.fichiers.length)
   if (!liste.length) return []
   return ['## Périmètre', '', ...liste.flatMap(h => [`Hors plan, touché quand même : ${h.fichiers.join(', ')} (agent ${h.agent})`, ''])]
+}
+
+const GARDE_NOM: Record<GardeDeclenchement['famille'], string> = { secrets: 'secrets', destructif: 'destructif', 'hors-depot': 'hors dépôt' }
+
+/** Un déclenchement de la garde : « - secrets, refusé : lecture du fichier… (agent X) ». */
+const gardeLigne = (d: GardeDeclenchement) => `- ${GARDE_NOM[d.famille]}, ${d.refuse ? 'refusé' : 'signalé (passé)'} : ${d.motif} (agent ${d.agent})`
+
+/** 2 ter. Les garde-fous (v3.10) : les appels que la garde a signalés ou refusés pendant le flow ; pas de section sans déclenchement. */
+function gardeSection(garde: Flow['garde']): string[] {
+  if (!garde?.length) return []
+  return ['## Garde-fous', '', ...garde.map(gardeLigne), '']
 }
 
 /** Le verdict de la porte : « non vérifié (porte en panne : flutter-test : délai dépassé (10 min 00)) » quand elle n'a pas pu juger (v3.6). */
@@ -372,6 +392,7 @@ export function rapportMarkdown(input: RapportInput): string {
     ...planSection(flow),
     ...filesSection(flow, entries, ecartes),
     ...perimetreSection(horsPlan),
+    ...gardeSection(flow.garde),
     ...gateSection(verif, porte),
     ...criteriaSection(criteres, verdicts, web, mobile),
     ...archiSection(archi, flow.leger),

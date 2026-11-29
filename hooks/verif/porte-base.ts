@@ -171,6 +171,8 @@ export type Gate = {
   criteresPasses?: boolean
   /** Les relances de la porte demandées par l'utilisateur après une panne (MAX_RELANCES_PANNE au plus). */
   relancesPanne?: number
+  /** Le repli de la porte de fin (v3.10, porteRepli) a relancé l'orchestrateur à la conclusion précédente : comme stop_hook_active. */
+  repli?: boolean
   /** La preuve web (v3) : le serveur de dev demandé par le vérificateur ; absente tant qu'il ne l'a pas demandé. */
   web?: GateWeb
   /** La preuve mobile (v3.1) : l'app lancée sur un appareil à la demande du vérificateur ; absente tant qu'il ne l'a pas demandée. */
@@ -363,3 +365,19 @@ export function noAnswer(how: 'utilisateur' | 'headless' | 'ferme'): { etat: 're
   if (how === 'utilisateur') return { etat: 'refuse' }
   return { etat: 'ferme', note: how === 'headless' ? 'personne à qui demander' : 'dialogue fermé' }
 }
+
+/** La clé du store de revo-flow où se compte le hook classic.Stop sauté par un autre plugin (v3.10) : /revo-flow doctor la lit. */
+export const STOP_SAUTE_KEY = 'porte-stop-saute'
+
+/** Les fins de flow où classic.Stop de revo-flow n'a pas tourné (un plugin géré l'a sauté) : combien, et la date ISO de la dernière. */
+export type StopSaute = { fois: number; derniere?: string }
+
+/** La valeur du store, relue sans confiance : { fois: 0 } si elle manque ou a une autre forme. */
+export function readStopSaute(v: unknown): StopSaute {
+  const x = (v ?? {}) as Partial<StopSaute>
+  const fois = typeof x.fois === 'number' && x.fois > 0 ? Math.floor(x.fois) : 0
+  return typeof x.derniere === 'string' && fois ? { fois, derniere: x.derniere } : { fois }
+}
+
+/** Un Stop sauté de plus, à la date `le` (ISO). */
+export const noteStopSaute = (v: unknown, le: string): StopSaute => ({ fois: readStopSaute(v).fois + 1, derniere: le })

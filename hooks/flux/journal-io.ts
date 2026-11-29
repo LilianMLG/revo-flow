@@ -2,7 +2,7 @@
 // le rapport de fin de flow. Pas de `$` ici : register.tsx passe un JournalCx (fluxCx).
 import type { EngineInterface } from 'claude-code'
 
-import type { CoffreJournal, Entry, Flow, FlowAgent, FlowBudget, Lead } from '../../types'
+import type { CoffreJournal, Entry, Flow, FlowAgent, FlowBudget, GardeJournal, Lead } from '../../types'
 import type { CoffreBilan } from '../../types/coffre'
 import type { CacheStats } from '../../types/cache'
 import type { VerifJournal } from '../../types/verif'
@@ -15,6 +15,7 @@ import type { Gate } from '../verif/porte-base'
 import { mobileView } from '../verif/mobile-flux'
 import { webView } from '../verif/web-flux'
 import type { Papercut } from '../papercut'
+import { gardeJournal } from './garde-io'
 import { flowPapercutsOf, papercutFields, trajectoiresOf, type PapercutsEtat } from './papercuts-io'
 
 type $ = EngineInterface
@@ -36,7 +37,7 @@ export type JournalCx = {
   papercuts: PapercutsEtat
   /** Garde la trace d'une erreur avalée par un `.catch` (doctor la montre) ; rend undefined, ou le repli. */
   avale: Avale
-  opts: { papercuts: boolean; budget: string }
+  opts: { papercuts: boolean; budget: string; garde?: string }
 }
 
 /** Le journal des flows (store du plugin), les plus récents d'abord. */
@@ -74,7 +75,7 @@ export async function journalize(
   const verif = await verifP.catch(() => undefined)
   const prev = await cx.store.get(JOURNAL_KEY)
   const coffre = coffreField(await coffreP.catch(() => undefined))
-  await cx.store.set(JOURNAL_KEY, addToJournal(prev, { ...entry, ...(verif ? { verif } : {}), ...budgetFields(flow, lead), ...papercuts, ...legerField(flow), ...coffre }))
+  await cx.store.set(JOURNAL_KEY, addToJournal(prev, { ...entry, ...(verif ? { verif } : {}), ...budgetFields(flow, lead), ...papercuts, ...legerField(flow), ...gardeField(cx, flow), ...coffre }))
 }
 
 /** Le coffre dans le journal (v3.9) : notes servies, tokens injectés, note écrite (null : non écrite) ; absent sans coffre. */
@@ -104,6 +105,9 @@ function agentJournal(a: FlowAgent): JournalEntry['agents'][number] {
 
 /** Le mode léger dans le journal : présent seulement pour un flow léger. */
 const legerField = (flow: Flow): Pick<JournalEntry, 'leger'> => (flow.leger ? { leger: true } : {})
+
+/** La garde dans le journal (v3.10) : appels signalés et refus par famille ; absente avec l'option garde à off. */
+const gardeField = (cx: JournalCx, flow: Flow): { garde?: GardeJournal } => (cx.opts.garde === 'off' ? {} : { garde: gardeJournal(flow.garde) })
 
 /** Le budget du flow pour le journal (v3.6) : estimé, plafond, réel, atteint ; et le motif d'un arrêt sur le plafond. */
 function budgetFields(flow: Flow, lead: Lead): Pick<JournalEntry, 'budget' | 'motif'> {

@@ -43,6 +43,8 @@ export type FlowAgent = Activity & {
   lastAgentId?: string
   /** Le modèle réellement utilisé (identifiant complet). */
   modelId?: string
+  /** Le dernier modèle et effort vus sur une requête de l'agent (après réécriture) ; propre : il garde l'effort de son fichier d'agent. */
+  observe?: { modele: string; effort?: string; propre?: true }
   /** blocked : son tour est fini, mais il attend le travail d'un autre agent (waitingFor) ; revo-flow le relance ensuite. */
   status: 'waiting' | 'running' | 'blocked' | 'done' | 'failed'
   /**
@@ -99,6 +101,12 @@ export type FlowBudget = {
 /** Le coffre dans le journal des flows (v3.9) : notes servies, tokens injectés, chemin de la note de flow (null : non écrite). */
 export type CoffreJournal = { servies: number; injecte: number; ecrite: string | null }
 
+/** Ce que la garde a vu pendant un flow (v3.10) : la famille, le motif à montrer, qui a fait l'appel, et s'il a été refusé (sinon : signalé, il est passé). */
+export type GardeDeclenchement = { famille: 'secrets' | 'destructif' | 'hors-depot'; motif: string; agent: string; refuse: boolean }
+
+/** La garde dans le journal des flows (v3.10) : les appels signalés (passés) et les refus par famille ; absente avec l'option garde à off. */
+export type GardeJournal = { avertis: number; refus: { secrets: number; destructif: number; horsDepot: number } }
+
 export type Flow = {
   id: string
   request: string
@@ -127,6 +135,8 @@ export type Flow = {
   arret?: 'budget'
   /** Le budget du flow (v3.6), posé à la validation du plan ; absent avec l'option budget à off. */
   budget?: FlowBudget
+  /** Les déclenchements de la garde pendant ce flow (v3.10), les 100 derniers ; absent sans déclenchement. */
+  garde?: GardeDeclenchement[]
   /** Mode léger : un seul agent, 1 ou 2 fichiers déclarés, sans critère ; la porte suffit, sans revue d'architecture. */
   leger?: true
 }

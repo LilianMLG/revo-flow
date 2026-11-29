@@ -1,5 +1,5 @@
 /** La logique pure du flow : plan, appariement des agents, tâches et progression, consignes, tokens et coûts, journal. */
-import type { Critere, Effort, Flow, FlowAgent, FlowTask, ModelKey, Phase, TaskKind, TaskStatus, Tally, VerifJournal } from '../types'
+import type { Critere, Effort, Flow, FlowAgent, FlowTask, GardeJournal, ModelKey, Phase, TaskKind, TaskStatus, Tally, VerifJournal } from '../types'
 import type { BudgetJournal } from './budget'
 import { PAPERCUT_BRIEF, REPONSE_BORNEE } from './papercut'
 import { parseCriteres } from './verif/garde'
@@ -38,6 +38,35 @@ export function modelLabel(id: string): string {
 export function modelKey(id: string): ModelKey | undefined {
   const l = id.toLowerCase()
   return (['haiku', 'sonnet', 'opus'] as const).find(k => l.includes(k))
+}
+
+/** Ce qu'une requête d'un sous-agent a réellement porté : son modèle et son effort (absent sur un modèle sans effort). */
+export function observeStep(step: { model: string; effort?: unknown }, propre: boolean): NonNullable<FlowAgent['observe']> {
+  return {
+    modele: step.model,
+    ...(step.effort !== undefined ? { effort: String(step.effort) } : {}),
+    ...(propre ? { propre: true as const } : {}),
+  }
+}
+
+/** Les écarts entre le plan et le dernier observé : modèle (famille) et effort ; un effort propre ou absent n'en est pas un. */
+export function ecartsAgent(a: Pick<FlowAgent, 'model' | 'effort' | 'observe'>): { modele: boolean; effort: boolean } {
+  const o = a.observe
+  if (!o) return { modele: false, effort: false }
+  const famille = modelKey(o.modele)
+  return {
+    modele: famille !== undefined && famille !== a.model,
+    effort: !o.propre && o.effort !== undefined && o.effort !== a.effort,
+  }
+}
+
+/** « prévu Opus high, observé Sonnet medium » quand il y a un écart ; rien sinon. */
+export function ecartAgentText(a: Pick<FlowAgent, 'model' | 'effort' | 'observe'>): string | undefined {
+  const e = ecartsAgent(a)
+  const o = a.observe
+  if (!o || !(e.modele || e.effort)) return undefined
+  const vu = `${modelLabel(o.modele)}${o.effort !== undefined ? ` ${o.effort}` : ''}`
+  return `prévu ${MODELS[a.model].label} ${a.effort}, observé ${vu}`
 }
 
 // ── Le plan envoyé par l'orchestrateur ───────────────────────────────────
@@ -1071,6 +1100,8 @@ export type JournalEntry = {
   echecsOutils?: number
   /** Le flow est passé en mode léger : porte seule, sans revue d'architecture. */
   leger?: true
+  /** La garde (v3.10) : appels signalés et refus par famille ; absente avec l'option garde à off. */
+  garde?: GardeJournal
 }
 
 /** Au plus autant de flows gardés dans le journal. */

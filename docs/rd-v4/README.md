@@ -13,7 +13,7 @@
 > Question posée : « une R&D sur le futur de ce que pourrait avoir le mod, qui serait vraiment utile pour les gens »,
 > pour la diapo « La suite » de la présentation publique.
 >
-> Lot « confiance » livré en partie en v3.6 le 2026-11-26 : voir « Livré en v3.6 ».
+> Lot « confiance » livré en partie en v3.6 le 2026-11-26 : voir « Livré en v3.6 » ; P4 garde-fous livré en v3.10 le 2026-11-29 : voir « Livré en v3.10 ».
 
 ## Verdict
 
@@ -305,7 +305,7 @@ Le journal de 61 flows avec porte, sur le poste de l'auteur, a remplacé le flow
 | P2, résumé en clair | Livré | section « En clair » en tête du rapport (Changé, Vérifié, Non vérifié) ; le correctif des fichiers hors dépôt, filtrés du rapport et comptés |
 | P1, dossier de preuve | Son périmètre seulement | section « Périmètre » du rapport (fichiers touchés hors de ce que le plan donnait à l'agent) ; le rapport sert déjà de description de PR ou de MR depuis la v3.4 (livraison) ; la trace des commandes par agent et la liste des refus, elles, ne sont pas faites |
 | P5, porte pour Python, mods, Go, Rust | Dépôts de mods seulement | `.claude-plugin/plugin.json` donne `claude plugin validate .` (lint) et, avec des `*.test.ts(x)`, `claude plugin test .` (tests, format `bun-test`, portée projet, hors base de référence) ; Python, Go et Rust non faits |
-| P4, garde-fous secrets et commandes dangereuses | Non fait | |
+| P4, garde-fous secrets et commandes dangereuses | Livré en v3.10 | voir « Livré en v3.10 » |
 | P6, sans surveillance | Non fait | |
 
 ### Ce qui s'ajoute hors de l'étude
@@ -330,6 +330,25 @@ Uber Engineering, « How Uber Evals 1 Million Agent Skill Invocations a Month »
 - **Retenu** : les **papercuts** (l'agent signale lui-même ce qui l'a gêné, regroupé et rappelé aux flows suivants) ; l'**agent bloqué** (les sessions qui partent mal font beaucoup plus d'erreurs d'outils : alerte après 3 échecs de suite) ; les **réponses bornées** (un résumé de 15 lignes, pour que l'orchestrateur ne repaie pas un gros contexte à chaque tour).
 - **Ne s'applique pas à un mod mono-poste** : la marketplace de skills, aifx, les niveaux de skills, l'infrastructure d'évaluation à grande échelle. Un seul poste et un seul utilisateur n'ont ni catalogue à gouverner ni millions d'appels à mesurer.
 - **Existait déjà** : l'exécution de commandes plutôt que de modèle (la porte lance lint, typage et tests), le budget par flow (v3.6), et Code Mode (v3.6.1).
+
+## Livré en v3.10 (2026-11-29)
+
+### Par piste de l'étude
+
+| Piste | État | Ce qui est livré |
+|---|---|---|
+| P4, garde-fous secrets et commandes dangereuses | Livré, mode `avertir` par défaut | `hooks/garde-fous.ts` (logique pure : familles secrets, destructif et hors-depot), `hooks/flux/garde-io.ts` (accès au moteur, toast, trace), option `garde` (`avertir` par défaut, `refuser`, `off`) appliquée dans `tool.call` à l'orchestrateur et aux sous-agents pendant un flow ; trace `garde: { avertis, refus }` au journal, section « Garde-fous » du rapport |
+
+### Ce qui s'ajoute hors de l'étude
+
+- **Porte de fin sans hook Stop** : quand un plugin géré saute le hook `classic.Stop`, revo-flow juge la porte à la conclusion de l'orchestrateur (repli) et le relance avec le rapport si elle est rouge ; le saut est compté dans le store et affiché par `/revo-flow doctor` (ligne « Porte de fin »).
+- **Rapport** : pour chaque sous-agent, le modèle et l'effort observés, avec une ligne d'écart quand ils diffèrent du plan.
+
+### Décisions
+
+- **`avertir` par défaut** : c'est le compromis de la piste (un faux refus bloque un agent). Passer en `refuser` attend la mesure du §4 (au moins un refus sur 50 flows qui aurait coûté quelque chose).
+- **Ce qui n'est pas couvert** : détecter une injection, une variable inconnue dans `rm -rf $DIR`, un `cd` qui change la cible d'un `rm` suivant, un heredoc donné à `bash`. Dit dans les README.
+- **Version 3.10.0.**
 
 ## Sources
 

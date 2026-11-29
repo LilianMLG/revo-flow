@@ -143,6 +143,28 @@ describe('doctorText : projet reconnu', () => {
   })
 })
 
+describe('doctorText : la rubrique Porte de fin (v3.10)', () => {
+  const porteFin = (t: string) => find(t, 'Porte de fin')
+
+  test('jamais sauté : une ligne calme, le repli actif ; placée juste après la ligne Porte', () => {
+    const t = doctorText(complet({ stopSaute: { fois: 0 } }))
+    expect(porteFin(t)).toBe('Porte de fin hook Stop jamais sauté par un autre plugin · repli actif : la porte est jugée à la fin du tour, l’orchestrateur relancé si elle refuse')
+    expect(lines(t).indexOf(porteFin(t)!)).toBe(lines(t).findIndex(l => /^Porte {8}/.test(l)) + 1)
+  })
+
+  test('sauté : combien de fois et la dernière date ; sans date lisible, le texte tel quel ou rien', () => {
+    expect(porteFin(doctorText(complet({ stopSaute: { fois: 3, derniere: '2026-11-29T09:41:00.000Z' } })))).toMatch(/^Porte de fin hook Stop déjà sauté par un autre plugin : 3 fois, dernière le 2026-11-29 09:41 · repli actif/)
+    expect(porteFin(doctorText(complet({ stopSaute: { fois: 1, derniere: 'hier' } })))).toMatch(/: 1 fois, dernière le hier ·/)
+    expect(porteFin(doctorText(complet({ stopSaute: { fois: 1 } })))).toMatch(/: 1 fois · repli actif/)
+  })
+
+  test('observateur : rien à bloquer ; porte coupée ou entrée absente : pas de ligne', () => {
+    expect(porteFin(doctorText(complet({ mode: 'observer', stopSaute: { fois: 0 } })))).toBe('Porte de fin hook Stop jamais sauté par un autre plugin · observateur : rien à bloquer')
+    expect(porteFin(doctorText(complet({ mode: 'off', stopSaute: { fois: 4 } })))).toBeUndefined()
+    expect(porteFin(doctorText(complet()))).toBeUndefined()
+  })
+})
+
 describe('doctorText : la rubrique Coffre', () => {
   const coffre = (over: Partial<CoffreOptions> = {}): CoffreOptions => ({ chemins: ['/Users/x/Obsidian/Cerveau', 'C:\\Obsidian\\Veille'], ecriture: true, dossier: 'revo-flow/Flows', exclus: [], ...over })
 
@@ -381,8 +403,8 @@ const COMMIT = 'c0ffee0000000000000000000000000000000000'
 const run = async ($: Engine, args: string) => (await $.command.run({ command: 'revo-flow', args } as never)).text ?? ''
 
 /** Le moteur minimal que la commande lit : dépôt, disque, git. `plugin` : le texte de plugin.json que fs.read rend pour le dossier du mod. */
-function world(on: On, os: Os, disk: Record<string, string>, tracked: Record<string, string>, plugin: string | undefined, hasRepo = true) {
-  mock.store(on, {})
+function world(on: On, os: Os, disk: Record<string, string>, tracked: Record<string, string>, plugin: string | undefined, hasRepo = true, store: Record<string, unknown> = {}) {
+  mock.store(on, store)
   mock.env(on, os.env)
   mock.clock(on, { now: Date.UTC(2026, 9, 12, 9) })
   const runs: string[][] = []
@@ -448,9 +470,19 @@ for (const os of OSES) {
       expect(find(t, 'Cache')).toMatch(/^Cache {8}graphe de \d+ fichiers?, 0 fiche, 0 flow au journal/)
       expect(find(t, 'Agents')).toMatch(/aucun agent installé/)
       expect(find(t, 'Coffre')).toBe('Coffre       désactivé')
+      // La porte de fin (v3.10) : rien d'alarmant tant que le hook Stop n'a jamais été sauté.
+      expect(find(t, 'Porte de fin')).toBe('Porte de fin hook Stop jamais sauté par un autre plugin · repli actif : la porte est jugée à la fin du tour, l’orchestrateur relancé si elle refuse')
       // Lecture seule : ni écriture de graphe, ni eslint / nuxi / vitest lancés.
       expect(w.writes).toEqual([])
       expect(w.runs.some(a => a.some(x => /eslint|nuxi|vitest|tsc/.test(x)))).toBe(false)
+    })
+
+    test('doctor : le hook Stop déjà sauté (compte du store) se dit sur la ligne Porte de fin', async ($, on) => {
+      world(on, os, keyed(os), tracked, undefined, true, { 'porte-stop-saute': { fois: 2, derniere: '2026-11-29T14:05:12.000Z' } })
+      const t = await run($, 'doctor')
+      expect(find(t, 'Porte de fin')).toBe('Porte de fin hook Stop déjà sauté par un autre plugin : 2 fois, dernière le 2026-11-29 14:05 · repli actif : la porte est jugée à la fin du tour, l’orchestrateur relancé si elle refuse')
+      // La ligne Porte (le mode) reste la première rubrique de la porte.
+      expect(find(t, 'Porte ')).toMatch(/^Porte {8}/)
     })
 
     test('doctor hors dépôt : la porte ne fera rien', async ($, on) => {

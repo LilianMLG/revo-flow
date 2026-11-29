@@ -618,6 +618,25 @@ export async function stopGate(cx: PorteCx, e: { stop_hook_active?: boolean; bac
   return judgeGate(cx, g, r)
 }
 
+/** La ligne qui précède le texte de la porte quand le repli relance l'orchestrateur (v3.10). */
+export const REPLI_TETE =
+  'La porte de fin de revo-flow a été sautée par un autre plugin (son hook Stop n’a pas tourné) : revo-flow l’a jugée à la fin de ton tour et te relance.'
+
+/**
+ * Le repli de la porte de fin (v3.10). Un plugin géré (tier managed) peut continuer la chaîne de classic.Stop sous les plugins
+ * utilisateur (next.to) : le hook de revo-flow ne tourne pas, la porte ne bloque plus. À la conclusion (turn.complete de l'orchestrateur),
+ * si le tour a répondu, que classic.Stop n'a pas tourné depuis son turn.start (stopAttendu) et que la porte s'applique, elle est jugée
+ * comme au Stop (stopGate). Rend saute (à compter) et le texte de la relance, ou { saute: false }.
+ */
+export async function porteRepli(cx: PorteCx, e: { reason: string; stopAttendu: boolean }): Promise<{ saute: boolean; block?: string }> {
+  const g = cx.gate()
+  if (e.reason !== 'answer' || !e.stopAttendu || !gateApplies(g, await cx.flow(), {})) return { saute: false }
+  // Deux relances de suite par le repli : la seconde compte comme une fin de tour qui suit un block (garde-fou de stopGate).
+  const block = await stopGate(cx, { stop_hook_active: g.repli === true })
+  g.repli = block !== undefined
+  return block ? { saute: true, block: `${REPLI_TETE}\n\n${block}` } : { saute: true }
+}
+
 /**
  * Le verdict de la porte de fin, dans l'ordre : la porte (rouge : block avec le rapport, 3 fois au plus, puis la question de fin ;
  * en panne : la question à l'utilisateur), puis les critères ko, puis la revue d'architecture. Rend le texte du block, ou rien.
