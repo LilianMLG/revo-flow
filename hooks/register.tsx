@@ -117,8 +117,8 @@ import { TESTER_BRIEF, VERIFIER_PROMPT, verifierBashAllowed } from './verif/gard
 import { withShell } from './verif/scope'
 import { isScreenshotCall, isWebTool, webToolDenial } from './verif/web'
 import { MOBILE_MCP, isMobileMcpTool, mobileToolDenial } from './verif/mobile'
-import { editDenial, ensureGate, freezeTester, hashFiles, isGreen, readVerdicts, restoreVerif, startVerif, stopGate, stopProofs, verifJournal, verifSegment, verifTool, verifierBrief, verifierRunning } from './verif/porte'
-import { persistVerif, verifOfGraph, type Gate, type PorteCx } from './verif/porte-base'
+import { editDenial, ensureGate, freezeTester, hashFiles, isGreen, porteRepli, readVerdicts, restoreVerif, startVerif, stopGate, stopProofs, verifJournal, verifSegment, verifTool, verifierBrief, verifierRunning } from './verif/porte'
+import { STOP_SAUTE_KEY, noteStopSaute, persistVerif, readStopSaute, verifOfGraph, type Gate, type PorteCx } from './verif/porte-base'
 import { keepCapture, webDispo } from './verif/web-flux'
 import { MOBILE_TOOL, mobileActionTool, mobileDispo } from './verif/mobile-flux'
 import { resumedFlow, snapshotKey, snapshotOf, type FlowSnapshot } from './reprise'
@@ -214,6 +214,13 @@ const BASE_TYPES = ['general-purpose', 'Explore', 'Plan', 'claude-code-guide', V
 const claimed = new Set<string>()
 /** Le tour en cours de l'orchestrateur, pour pouvoir l'interrompre ($.turn.abort ne prend que celui-là). */
 let leadTurnId: string | undefined
+/**
+ * Le tour de l'orchestrateur attend encore son classic.Stop (v3.10) : vrai à son turn.start, faux dès que le hook Stop de revo-flow a
+ * tourné. Encore vrai à la conclusion : un autre plugin l'a sauté, la porte passe par le repli (concludeFlow).
+ */
+let stopAttendu = false
+/** Le toast du Stop sauté, une fois par session. */
+let stopSauteDit = false
 /** Les éclaireurs (Explore avant le plan) : hors des agents prévus, leurs tokens et leur coût comptent pour l'orchestrateur. */
 const scouts = new Set<string>()
 /** Les tours de l'orchestrateur interrompus par stopAll : leur fin appartient à l'ancien flow, pas à celui qui l'a remplacé. */
@@ -769,6 +776,33 @@ async function notify($: $, text: string) {
  */
 async function askOr($: $, question: string, options: string[], fallback: { headless: string; dismissed: string }): Promise<string> {
   return (await askHow($, question, options, fallback)).answer
+}
+
+/**
+ * La conclusion du flow (turn.complete de l'orchestrateur, tous les agents ont fini). v3.10 : si classic.Stop n'a pas tourné pour ce
+ * tour (un plugin géré l'a sauté), la porte est jugée ici (porteRepli) ; un block relance l'orchestrateur au lieu de conclure. Sinon,
+ * sans « apprendre » pendant le flow, une fiche minimale automatique (le filet), puis la fin ; pas de fiche pour un flow arrêté.
+ */
+async function concludeFlow($: $, flow: Flow, reason: string) {
+  const repli = await porteRepli(porteCx($), { reason, stopAttendu }).catch(avale('porte.repli', { saute: false } as { saute: boolean; block?: string }))
+  stopAttendu = false
+  if (repli.saute) await noteStopSauteIn($)
+  if (repli.block) {
+    void $.prompt.submit({ text: repli.block, asUser: true }).catch(avale('prompt.relance'))
+    return
+  }
+  if (!flow.isStopped) await learnAtEnd(fluxCx($), flow).catch(avale('cache.apprentissage'))
+  await finishFlow($)
+}
+
+/** Le hook Stop sauté (v3.10) : compté dans le store (fois, dernière date) pour /revo-flow doctor, et un toast une fois par session. */
+async function noteStopSauteIn($: $) {
+  const le = new Date(await $.clock.now()).toISOString()
+  const avant = await $.store.get(STOP_SAUTE_KEY).catch(() => undefined)
+  await $.store.set(STOP_SAUTE_KEY, noteStopSaute(avant, le)).catch(avale('porte.stop-saute'))
+  if (stopSauteDit) return
+  stopSauteDit = true
+  $.ui.toast('revo-flow : la porte de fin a été sautée par un autre plugin (hook Stop) ; repli actif : revo-flow la juge à la fin du tour.')
 }
 
 /**
@@ -1779,7 +1813,9 @@ async function doctorCommand($: $): Promise<string> {
   const codeMode = isCodeMode(await $.env.get('CLAUDE_CODE_EXPERIMENTAL_CODE_MODE').catch(() => undefined))
   // Le coffre (v3.9) : l'état de chaque coffre, tiré de l'index en mémoire ; [] sans coffre, sans disque.
   const coffre = { ...opts.coffre, etats: await coffreDoctor(fluxCx($)).catch(avale('doctor.coffre', [])) }
-  const common = { mode: opts.verif, crap: opts.crap, cache: opts.cache, agentsActif: opts.agents, agents, codeMode, coffre }
+  // Le hook Stop sauté par un autre plugin (v3.10) : la rubrique Porte de fin.
+  const stopSaute = readStopSaute(await $.store.get(STOP_SAUTE_KEY).catch(() => undefined))
+  const common = { mode: opts.verif, crap: opts.crap, cache: opts.cache, agentsActif: opts.agents, agents, codeMode, coffre, stopSaute }
   if (!ref) return rendre({ ...common, manifestes: [], commandes: [], confirmation: 'a-confirmer', stats: null, journal: 0, pieges: [] })
   const io = ioOf($)
   const graph = cacheEtat.graphCache.get(ref.cle)?.graph ?? (await loadGraph(io, ref).catch(avale('cache.graphe', null))) ?? (await buildMechanical(io, ref).catch(avale('cache.construction', null)))
@@ -2013,6 +2049,7 @@ export const register: Register = (on, options) => {
     // Le dernier tour de l'orchestrateur se compte même hors flow : la ligne de fin de tour en a besoin.
     if (e.agentId === undefined) {
       leadTurnId = e.turnId
+      stopAttendu = true
       const at = await $.clock.now()
       await update($, lastTurnA, () => ({ at, durationMs: 0, tokens: EMPTY, modelId: '', costUsd: 0, isLive: true }))
     }
@@ -2110,11 +2147,7 @@ export const register: Register = (on, options) => {
     const now = await read($, flowA)
     // Un vérificateur lancé après les agents (revue d'architecture) n'a pas encore répondu : la conclusion viendra après sa réponse.
     const attendJuge = !now?.isStopped && (await verifierRunning(porteCx($)).catch(avale('porte.juge', false)))
-    if (now && !attendJuge && (now.phase === 'review' || now.phase === 'running') && (allFinished(now) || now.isStopped)) {
-      // Sans « apprendre » pendant le flow, une fiche minimale automatique (le filet), puis la fin ; pas pour un flow arrêté.
-      if (!now.isStopped) await learnAtEnd(fluxCx($), now).catch(avale('cache.apprentissage'))
-      await finishFlow($)
-    }
+    if (now && !attendJuge && (now.phase === 'review' || now.phase === 'running') && (allFinished(now) || now.isStopped)) await concludeFlow($, now, e.reason)
     return next(e)
   })
 
@@ -2463,6 +2496,7 @@ export const register: Register = (on, options) => {
   // La porte de fin (§2 étapes 10 à 12) : la fin de tour de l'orchestrateur en conclusion attend la porte. Sans .catch qui
   // refuse : un plantage laisse finir (porte ouverte), et le flow est marqué « non vérifié (erreur de revo-flow) ».
   on('classic.Stop', async ($, e, next) => {
+    stopAttendu = false
     let reason: string | undefined
     try {
       reason = await stopGate(porteCx($), e)

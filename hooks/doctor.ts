@@ -11,6 +11,7 @@ import { baseFor } from './verif/base'
 import { durationOf } from './verif/runner'
 import { deviceLabel, frameworkLabel, type MobileDispo } from './verif/mobile'
 import { commandeText, type WebDispo } from './verif/web'
+import type { StopSaute } from './verif/porte-base'
 
 /** Largeur de la colonne des titres (« Stack », « Typage »…) : la maquette aligne le reste dessous. */
 const TITRE = 13
@@ -63,6 +64,8 @@ export type DoctorInput = {
   erreurs?: string[]
   /** Le nombre total d'erreurs du journal, quand il dépasse les lignes montrées : « 10 sur 30 ». */
   erreursTotal?: number
+  /** Le hook classic.Stop de revo-flow sauté par un autre plugin (v3.10, store) ; absent = rubrique Porte de fin non affichée. */
+  stopSaute?: StopSaute
 }
 
 /** La variable d'environnement qui active Code Mode dans Claude Code (v2.1.323 et suivantes). */
@@ -160,6 +163,25 @@ function gateLine(input: DoctorInput, nb: number): string {
   const mode = input.mode === 'observer' ? 'observer (affiche, ne bloque jamais)' : 'bloquer (refuse de conclure tant qu\'une erreur nouvelle subsiste)'
   const conf = input.confirmation === 'confirmee' ? 'commandes confirmées' : 'commandes à confirmer au premier flow'
   return ligne('Porte', `${mode} · ${conf}`)
+}
+
+/** « 2026-11-29 14:05 » d'une date ISO ; le texte tel quel s'il n'en a pas la forme. */
+const dateCourte = (le: string) => (/^\d{4}-\d\d-\d\dT\d\d:\d\d/.test(le) ? `${le.slice(0, 10)} ${le.slice(11, 16)}` : le)
+
+/** Le hook Stop jamais sauté, ou combien de fois et quand pour la dernière. */
+const stopSauteText = (s: StopSaute): string =>
+  s.fois > 0
+    ? `hook Stop déjà sauté par un autre plugin : ${s.fois} fois${s.derniere ? `, dernière le ${dateCourte(s.derniere)}` : ''}`
+    : 'hook Stop jamais sauté par un autre plugin'
+
+/**
+ * La rubrique Porte de fin (v3.10) : un plugin géré peut sauter le hook Stop de revo-flow ; le repli juge alors la porte à la fin du tour
+ * et relance l'orchestrateur. Rien sans l'entrée ni avec la porte coupée ; en observateur, il n'y a rien à bloquer.
+ */
+function porteFinLines({ mode, stopSaute }: Pick<DoctorInput, 'mode' | 'stopSaute'>): string[] {
+  if (!stopSaute || mode === 'off') return []
+  const repli = mode === 'observer' ? 'observateur : rien à bloquer' : 'repli actif : la porte est jugée à la fin du tour, l’orchestrateur relancé si elle refuse'
+  return [ligne('Porte de fin', `${stopSauteText(stopSaute)} · ${repli}`)]
 }
 
 /** La rubrique Base : erreurs préexistantes par commande au commit courant. */
@@ -310,6 +332,7 @@ export function doctorText(input: DoctorInput): string {
   const stack = input.stack && input.stack !== 'inconnue' ? stackText(input.stack) : 'non reconnue'
   lignes.push(ligne('Stack', `${stack}${input.manifestes.length ? ` (${input.manifestes.join(', ')})` : ''}`))
   lignes.push(gateLine(input, input.commandes.filter(c => c.format !== 'crap').length))
+  lignes.push(...porteFinLines(input))
   lignes.push(...commandLines(input.commandes, input.verif))
   lignes.push(crapLine(input))
   lignes.push(baseLine(input))
