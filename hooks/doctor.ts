@@ -9,8 +9,8 @@ import { CRAP_SEUIL } from './verif/crap'
 import { commandLabel } from './verif/detect'
 import { baseFor } from './verif/base'
 import { durationOf } from './verif/runner'
-import { deviceLabel, frameworkLabel, type MobileDispo } from './verif/mobile'
-import { commandeText, type WebDispo } from './verif/web'
+import { MOBILE_MCP_PAQUET, deviceLabel, frameworkLabel, type MobileDispo } from './verif/mobile'
+import { DEVTOOLS_MCP_PAQUET, commandeText, type WebDispo } from './verif/web'
 import type { StopSaute } from './verif/porte-base'
 
 /** Largeur de la colonne des titres (« Stack », « Typage »…) : la maquette aligne le reste dessous. */
@@ -258,7 +258,7 @@ function webLines(w: WebDispo): string[] {
   if (w.option === 'off') return [ligne('Web', 'preuve web désactivée (option web)')]
   const s = w.serveur
   if (!s) return [ligne('Web', 'aucun serveur de dev détecté (pas de script dev) : pas de preuve web')]
-  const outils = w.option === 'devtools' ? 'extension Claude in Chrome, ou Chrome DevTools MCP (npx chrome-devtools-mcp)' : 'extension Claude in Chrome'
+  const outils = w.option === 'devtools' ? `extension Claude in Chrome, ou Chrome DevTools MCP (npx ${DEVTOOLS_MCP_PAQUET})` : 'extension Claude in Chrome'
   const port = s.port ? `port ${s.port}` : 'port inconnu (lu dans la sortie)'
   const login = w.login
     ? 'REVO_WEB_LOGIN défini : le serveur de dev connaît le compte de test (revo-flow ne le lit jamais)'
@@ -271,7 +271,7 @@ function mobileLines(m: MobileDispo): string[] {
   if (m.option === 'off') return [ligne('Mobile', 'preuve mobile désactivée (option mobile)')]
   const app = m.app
   if (!app) return [ligne('Mobile', 'aucune app mobile détectée (ni pubspec.yaml Flutter, ni react-native ou expo) : pas de preuve mobile')]
-  const outils = m.option === 'mcp' ? 'outil mobile de revo-flow (capture, arbre, journal, gestes), et mobile-mcp (npx @mobilenext/mobile-mcp)' : 'outil mobile de revo-flow (capture, arbre, journal, gestes)'
+  const outils = m.option === 'mcp' ? `outil mobile de revo-flow (capture, arbre, journal, gestes), et mobile-mcp (npx ${MOBILE_MCP_PAQUET})` : 'outil mobile de revo-flow (capture, arbre, journal, gestes)'
   const appareils = m.appareils?.length
     ? `appareils : ${m.appareils.map(deviceLabel).join(', ')}`
     : 'aucun appareil vu : branchez un téléphone (adb ou Xcode) ou créez un émulateur / simulateur'

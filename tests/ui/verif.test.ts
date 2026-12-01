@@ -4,10 +4,12 @@ import { barSvg, verifNoteSvg, verifRowSvg } from '../../hooks/ui/art'
 import {
   bandNote,
   budgetView,
+  captureCases,
   cards,
   criteresSuffix,
   mobileLine,
   papercutsLine,
+  pngTaille,
   verifCommandRow,
   verifCommandText,
   verifCriteriaText,
@@ -277,5 +279,24 @@ describe('papercuts et agent bloqué (v3.7)', () => {
     expect(cards(d({ bloque })).find(c => c.id === 'a1')!.bloque).toBe('semble bloqué : 3 échecs de suite (Bash)')
     expect(cards(d({})).find(c => c.id === 'a1')!.bloque).toBeUndefined()
     expect(cards(d({ bloque, status: 'done' })).find(c => c.id === 'a1')!.bloque).toBeUndefined()
+  })
+})
+
+describe('capture du panneau terminal (Image : columns et rows)', () => {
+  // En-têtes PNG en base64 (signature, IHDR) : 1080 × 2400 (téléphone, en hauteur) et 1280 × 800 (page web).
+  const TELEPHONE = 'iVBORw0KGgoAAAANSUhEUgAABDgAAAlgCAYAAAA='
+  const PAGE = 'iVBORw0KGgoAAAANSUhEUgAABQAAAAMgCAYAAAA='
+
+  test('pngTaille lit la largeur et la hauteur de l’en-tête ; undefined hors PNG ou tronqué', () => {
+    expect(pngTaille(TELEPHONE)).toEqual({ largeur: 1080, hauteur: 2400 })
+    expect(pngTaille(PAGE)).toEqual({ largeur: 1280, hauteur: 800 })
+    expect(pngTaille('/9j/4AAQSkZJRgABAQ')).toBeUndefined()
+    expect(pngTaille('iVBORw0KGgo')).toBeUndefined()
+  })
+
+  test('captureCases garde les proportions dans 40 colonnes sur 20 lignes ; 40 × 12 si la taille est illisible', () => {
+    expect(captureCases(PAGE)).toEqual({ columns: 40, rows: 13 })
+    expect(captureCases(TELEPHONE)).toEqual({ columns: 18, rows: 20 })
+    expect(captureCases('pas un png')).toEqual({ columns: 40, rows: 12 })
   })
 })

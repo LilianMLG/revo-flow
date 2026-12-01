@@ -9,7 +9,7 @@ import { STEWARD_PATH, stewardSkill, type StewardEntree } from '../steward'
 import { plural } from '../util'
 import type { Avale } from '../erreurs'
 import { graphOf, type CacheEtat } from '../cache/flux'
-import { normalizePath, resolveProject, type Io, type ProjectRef } from '../cache/store'
+import { normalizePath, resolveProject, type Io, type ProjectRef, type StoreSimple } from '../cache/store'
 
 type $ = EngineInterface
 
@@ -32,7 +32,7 @@ export type PapercutsCx = {
   cache: CacheEtat
   io: Io
   opts: { papercuts: boolean }
-  store: { get: $['store']['get']; set: $['store']['set']; delete: $['store']['delete'] }
+  store: Pick<StoreSimple, 'get' | 'set' | 'delete'>
   fs: { read(path: string): Promise<string>; write(path: string, text: string): Promise<void> }
   now(): Promise<number>
   flow(): Promise<Flow | null>

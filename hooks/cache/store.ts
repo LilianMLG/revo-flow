@@ -1,7 +1,7 @@
 // Stockage et git du cache : tout ce qui touche le disque et git. Les modèles et la logique du graphe sont dans graph.ts (pur).
 // Pas de Node ici, et pas de `$` non plus : le moteur ne suit `$` que dans le fichier qui le reçoit, jamais à travers un import.
 // register.tsx construit donc un `Io` (ioOf) dont chaque méthode appelle $.fs, $.process, $.env, $.session ou $.clock.
-import type { EngineInterface } from 'claude-code'
+import type { EngineInterface, FsBytes } from 'claude-code'
 
 import type { Feature, Graph, JournalEntry, SourceFile } from '../../types/cache'
 import {
@@ -25,7 +25,8 @@ type $ = EngineInterface
 export type Io = {
   fs: {
     read: (path: string) => Promise<string>
-    write: $['fs']['write']
+    /** L'écriture simple de $.fs.write : revo-flow n'écrit jamais sous condition (ifVersion). */
+    write: (path: string, data: string | FsBytes) => Promise<void>
     list: $['fs']['list']
     exists: $['fs']['exists']
     stat: (path: string) => ReturnType<$['fs']['stat']>
@@ -36,6 +37,17 @@ export type Io = {
   home: () => Promise<string | undefined>
   repo: $['session']['repo']
   root: $['session']['root']
+}
+
+/**
+ * Les accès simples à $.store dont revo-flow se sert : jamais de lecture versionnée (isVersioned) ni d'écriture sous condition
+ * (ifVersion), dont les surcharges répondent StoreRead, StoreSetResult ou StoreDeleteResult.
+ */
+export type StoreSimple = {
+  get: (key: string) => Promise<unknown>
+  set: (key: string, value: unknown) => Promise<void>
+  delete: (key: string) => Promise<void>
+  keys: () => Promise<string[]>
 }
 
 export type ProjectRef = { cle: string; racine: string; nom: string }

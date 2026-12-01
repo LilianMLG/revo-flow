@@ -8,6 +8,12 @@
  */
 import type { WebEtat, WebServeur } from '../../types/verif'
 
+/** La version de Chrome DevTools MCP que npx lance pour le vérificateur (option web devtools) : épinglée, jamais @latest. */
+export const DEVTOOLS_MCP_VERSION = '1.14.0'
+
+/** Le paquet npm du serveur Chrome DevTools MCP, à sa version épinglée. */
+export const DEVTOOLS_MCP_PAQUET = `chrome-devtools-mcp@${DEVTOOLS_MCP_VERSION}`
+
 /** Délai d'attente de l'URL du serveur de dev, en ms (la CI d'ui-vel attend elle-même 90 s). */
 export const WEB_ATTENTE_MS = 90_000
 

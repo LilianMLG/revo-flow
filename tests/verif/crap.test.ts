@@ -14,7 +14,7 @@ const pkg = (scripts: Record<string, string>, devDependencies: Record<string, st
 const byId = (cs: VerifCommande[], id: string) => cs.find(c => c.id === id)
 const plain = (c: Map<string, Map<number, number>>) => Object.fromEntries([...c].map(([f, m]) => [f, Object.fromEntries(m)]))
 const near = (got: number | undefined, want: number) => expect(Math.abs((got ?? Number.NaN) - want) < 1e-6).toBe(true)
-const fnOf = (fns: { nom: string }[], nom: string) => fns.find(f => f.nom === nom || f.nom.endsWith(`.${nom}`))
+const fnOf = <F extends { nom: string }>(fns: F[], nom: string) => fns.find(f => f.nom === nom || f.nom.endsWith(`.${nom}`))
 
 // ── C2 : la formule ───────────────────────────────────────────────────────
 

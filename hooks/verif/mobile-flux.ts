@@ -61,6 +61,12 @@ const JOURNAL_LIGNES = 40
 /** La note d'une preuve mobile sans app détectée : la réponse au vérificateur le dit à part. */
 const NO_MOBILE_APP = 'aucune app mobile détectée'
 
+/**
+ * L'état de la preuve mobile relu après un await : une annulation (arrêt, fin de flow) a pu le changer entre-temps, ce que le
+ * rétrécissement de TypeScript sur `m.etat` ignore.
+ */
+const etatRelu = (m: GateMobile): GateMobile['etat'] => m.etat
+
 /** La preuve mobile de la porte, créée à la première demande. */
 function mobileOf(g: Gate): GateMobile {
   if (!g.mobile) g.mobile = { etat: 'non-demande', captures: [], sortie: '' }
@@ -232,7 +238,7 @@ async function startMobile(cx: PorteCx, g: Gate, m: GateMobile): Promise<void> {
     await setMobile(cx, g, { etat: 'demarrage' })
     cx.toast(`revo-flow : démarrage de ${choisi.nom}, sa fenêtre s’ouvre`)
     const allume = await bootEmulator(cx, g, m, app, choisi, tous)
-    if (m.etat !== 'demarrage') return
+    if (etatRelu(m) !== 'demarrage') return
     if (!allume) {
       await m.stopEmulateur?.().catch(() => undefined)
       return setMobile(cx, g, { etat: 'erreur', note: `${choisi.nom} ne s’est pas allumé en ${Math.round(EMULATEUR_ATTENTE_MS / 1000)} s` })

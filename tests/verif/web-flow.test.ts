@@ -3,7 +3,7 @@
 // Écrits d'après les critères C2 à C6 et C8 du plan et le contrat de l'action web, pas d'après le code.
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
-import type { On } from 'claude-code'
+import type { On, ProcessSpawnRequest } from 'claude-code'
 
 import { OSES, WINDOWS, diskKey, native, type Os } from '../helpers/os'
 
@@ -131,7 +131,7 @@ function world(on: On, os: Os = WINDOWS) {
   // Le serveur de dev : chaque process.spawn reçu, avec les chunks de sortie que le test décide.
   const sortie = { chunks: ['Nuxt 3.9.0\n', `  ➜ Local:    ${URL}/\n`] }
   const spawns: Spawned[] = []
-  on('process.spawn', async function* (_$, e, next) {
+  on('process.spawn', async function* (_$: unknown, e: ProcessSpawnRequest, next: unknown) {
     const { rec, stream } = serveur(e.argv, sortie.chunks, (next as unknown as { signal?: AbortSignal }).signal)
     spawns.push(rec)
     // Le kit attend le résultat d'un hook de flux sous la forme { value }.

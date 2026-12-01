@@ -117,8 +117,8 @@ import { faitErreur, noteErreur, erreursDoctor, readErreurs, type Avale, type Er
 import { MANIFESTES, SONDES, detectCommands, flutterVersionTrap, fvmVersion, manifestPaths, needsConfirm, withoutCrap } from './verif/detect'
 import { TESTER_BRIEF, VERIFIER_PROMPT, verifierBashAllowed } from './verif/garde'
 import { withShell } from './verif/scope'
-import { isScreenshotCall, isWebTool, webToolDenial } from './verif/web'
-import { MOBILE_MCP, isMobileMcpTool, mobileToolDenial } from './verif/mobile'
+import { DEVTOOLS_MCP_PAQUET, isScreenshotCall, isWebTool, webToolDenial } from './verif/web'
+import { MOBILE_MCP, MOBILE_MCP_PAQUET, isMobileMcpTool, mobileToolDenial } from './verif/mobile'
 import { editDenial, ensureGate, freezeTester, hashFiles, isGreen, porteRepli, readVerdicts, restoreVerif, startVerif, stopGate, stopProofs, verifJournal, verifSegment, verifTool, verifierBrief, verifierRunning } from './verif/porte'
 import { STOP_SAUTE_KEY, noteStopSaute, persistVerif, readStopSaute, verifOfGraph, type Gate, type PorteCx } from './verif/porte-base'
 import { keepCapture, webDispo } from './verif/web-flux'
@@ -626,8 +626,8 @@ async function registerVerifier($: $) {
   // vérificateur seul (AgentSpec.mcpServers, cc:512) ; refusés par cette version de Claude Code, le vérificateur est enregistré sans eux
   // (l'extension et l'outil mobile de revo-flow restent possibles).
   const mcpServers: Record<string, { command: string; args: string[] }> = {}
-  if (opts.web === 'devtools') mcpServers[DEVTOOLS_MCP] = { command: 'npx', args: ['-y', 'chrome-devtools-mcp@latest', '--isolated'] }
-  if (opts.mobile === 'mcp') mcpServers[MOBILE_MCP] = { command: 'npx', args: ['-y', '@mobilenext/mobile-mcp@latest'] }
+  if (opts.web === 'devtools') mcpServers[DEVTOOLS_MCP] = { command: 'npx', args: ['-y', DEVTOOLS_MCP_PAQUET, '--isolated'] }
+  if (opts.mobile === 'mcp') mcpServers[MOBILE_MCP] = { command: 'npx', args: ['-y', MOBILE_MCP_PAQUET] }
   if (Object.keys(mcpServers).length) {
     try {
       await $.agent.register({ ...spec, mcpServers } as never)
