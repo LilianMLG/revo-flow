@@ -1046,7 +1046,7 @@ export function buildGraph(input: {
   const exclus = input.exclus ?? prev?.projet.exclus ?? EXCLUS_DEFAUT
   const stack = detectStack(input.pkgJson, input.files.map(f => f.p), input.pubspec, input.manifestes)
   const dart = dartPackageOf(input.pubspec)
-  const prevVerif = (prev?.projet as { verif?: unknown } | undefined)?.verif
+  const prevVerif = prev?.projet.verif
   const files = input.files.map(f => ({ ...f, p: norm(f.p) })).filter(f => isIndexable(f.p, exclus))
   const g: Graph = {
     v: 1,

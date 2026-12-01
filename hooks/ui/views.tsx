@@ -107,6 +107,39 @@ const shortModel = (modelId: string) => modelLabel(modelId).split(' ')[0] || mod
 /** Une colonne d'interface vaut environ 7,6 pixels sur le bureau. */
 export const pixels = (columns: number) => Math.round(columns * 7.6)
 
+/** La capture du panneau terminal tient dans 40 colonnes sur 20 lignes ; 12 lignes quand sa taille est illisible. */
+const CAPTURE_COLONNES = 40
+const CAPTURE_LIGNES = 20
+const CAPTURE_LIGNES_DEFAUT = 12
+const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+/** La largeur et la hauteur en pixels d'un PNG en base64 nue (en-tête IHDR, octets 16 à 23) ; undefined si ce n'est pas un PNG lisible. */
+export function pngTaille(png: string): { largeur: number; hauteur: number } | undefined {
+  if (!png.startsWith('iVBORw0KGgo')) return undefined
+  // Les 32 premiers caractères base64 donnent les 24 premiers octets : signature (8), longueur et type du bloc IHDR (8), largeur, hauteur.
+  const octets = new Uint8Array(24)
+  for (let i = 0; i < 8; i++) {
+    const n = [0, 1, 2, 3].reduce((acc, k) => acc * 64 + Math.max(0, BASE64.indexOf(png.charAt(i * 4 + k))), 0)
+    octets.set([(n >> 16) & 255, (n >> 8) & 255, n & 255], i * 3)
+  }
+  const vue = new DataView(octets.buffer)
+  const largeur = vue.getUint32(16)
+  const hauteur = vue.getUint32(20)
+  return largeur > 0 && hauteur > 0 ? { largeur, hauteur } : undefined
+}
+
+/**
+ * Les cases d'une capture dans le panneau terminal (Image exige columns et rows) : ses proportions gardées, une case étant à peu près
+ * deux fois plus haute que large ; 40 colonnes au plus, 20 lignes au plus (une capture de téléphone, en hauteur, est donc plus étroite).
+ */
+export function captureCases(png: string): { columns: number; rows: number } {
+  const t = pngTaille(png)
+  if (!t) return { columns: CAPTURE_COLONNES, rows: CAPTURE_LIGNES_DEFAUT }
+  const rows = Math.round((CAPTURE_COLONNES * t.hauteur) / t.largeur / 2)
+  if (rows <= CAPTURE_LIGNES) return { columns: CAPTURE_COLONNES, rows: Math.max(1, rows) }
+  return { columns: Math.max(1, Math.round((CAPTURE_LIGNES * 2 * t.largeur) / t.hauteur)), rows: CAPTURE_LIGNES }
+}
+
 // ── Les cartes : l'orchestrateur puis un sous-agent par carte ────────────
 
 type Tone = 'live' | 'wait' | 'done' | 'fail'
@@ -1243,7 +1276,7 @@ export function TerminalPane(t: Elements['terminal'], d: ViewData, actions: Pane
           <Text color={n.tone === 'ko' || n.tone === 'warn' ? VERIF_TEXT_COLOR[n.tone] : undefined} dimColor={n.tone === 'dim'}>{n.text}</Text>
         </Text>
       ))}
-      {d.capture && Image ? <Image key="capture" source={{ png: d.capture.png }} alt={d.capture.nom} /> : null}
+      {d.capture && Image ? <Image key="capture" source={{ png: d.capture.png }} {...captureCases(d.capture.png)} alt={d.capture.nom} /> : null}
       {d.capture && !Image ? <Text key="capture-nom" dimColor>{`  ${d.capture.nom}`}</Text> : null}
       {captureCount(v) ? (
         <Box key="capture-actions" gap={2}>

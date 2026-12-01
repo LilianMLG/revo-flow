@@ -4,6 +4,7 @@
 import type { EngineInterface } from 'claude-code'
 
 import type { Flow } from '../../types'
+import type { StoreSimple } from '../cache/store'
 import { PLAN_TOOL } from '../lib'
 import { SNAPSHOT_PREFIX, isBeforeLaunch, isUnfinished, readSnapshot, resumeQuestion, snapshotKey, type FlowSnapshot } from '../reprise'
 import type { Comment } from '../verif/porte-base'
@@ -13,7 +14,7 @@ type $ = EngineInterface
 
 /** Ce que la reprise demande en plus du journal ; les méthodes ne lèvent que comme $. */
 export type RepriseCx = JournalCx & {
-  store: { get: $['store']['get']; set: $['store']['set']; delete: $['store']['delete']; keys: $['store']['keys'] }
+  store: StoreSimple
   flow(): Promise<Flow | null>
   /** Le nom du projet de la session (en-tête projet · branche). */
   project(): Promise<string>

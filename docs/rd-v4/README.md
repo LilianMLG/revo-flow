@@ -361,6 +361,18 @@ Uber Engineering, « How Uber Evals 1 Million Agent Skill Invocations a Month »
 
 - **Version 3.11.0** (le `marketplace.json` était resté à 3.9.0).
 
+## Livré en v3.12 (2026-12-01)
+
+### Ce qui s'ajoute hors de l'étude
+
+- **Prêt pour le répertoire officiel d'Anthropic** : `claude plugin validate . --strict` passe (erreurs de typage dues aux types du moteur corrigées, sans `as any` ni commentaire d'exclusion) ; icône `.claude-plugin/icon.png` (512 px) ; `plugin.json` avec une description courte en anglais, `homepage`, `documentationUrl`, `supportUrl`, `keywords` et `network.hosts` ; serveurs MCP `npx` épinglés (`chrome-devtools-mcp@1.14.0`, `@mobilenext/mobile-mcp@1.0.21`) ; section « Ce que revo-flow lance et envoie » dans les deux README ; `CLAUDE.md` du mainteneur déplacé dans `.claude/`.
+
+### Décisions
+
+- **La version n'est plus que dans `plugin.json`** : l'entrée de `marketplace.json` n'en porte plus (avertissement du validateur), la marketplace gagne une description.
+- **Soumission au répertoire** : faite par le mainteneur depuis son compte personnel, jamais depuis un compte d'organisation (la fiche appartient à l'organisation qui soumet en premier).
+- **Version 3.12.0.**
+
 ## Sources
 
 - Sonar, « verification gap », 2026-01-08 [lu] : https://www.sonarsource.com/company/press-releases/sonar-data-reveals-critical-verification-gap-in-ai-coding/

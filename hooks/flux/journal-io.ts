@@ -1,7 +1,5 @@
 // Ce que le flow laisse sur le disque et dans le store : le journal des flows (/revo-flow historique), le plan.md avec son budget et
 // le rapport de fin de flow. Pas de `$` ici : register.tsx passe un JournalCx (fluxCx).
-import type { EngineInterface } from 'claude-code'
-
 import type { CoffreJournal, Entry, Flow, FlowAgent, FlowBudget, GardeJournal, Lead } from '../../types'
 import type { CoffreBilan } from '../../types/coffre'
 import type { CacheStats } from '../../types/cache'
@@ -10,7 +8,7 @@ import { budgetOfFlow, budgetPlanLine, ceilingOf, estimate, flowBudget, flowCost
 import { addToJournal, dayKey, journalOf, planMarkdown, slug, total, type JournalEntry, type PlanInput } from '../lib'
 import type { GitFlow } from '../livraison'
 import { rapportMarkdown } from '../rapport'
-import { normalizePath } from '../cache/store'
+import { normalizePath, type StoreSimple } from '../cache/store'
 import type { Avale } from '../erreurs'
 import type { Gate } from '../verif/porte-base'
 import { mobileView } from '../verif/mobile-flux'
@@ -19,11 +17,10 @@ import type { Papercut } from '../papercut'
 import { gardeJournal } from './garde-io'
 import { flowPapercutsOf, papercutFields, trajectoiresOf, type PapercutsEtat } from './papercuts-io'
 
-type $ = EngineInterface
 
 /** Ce que le journal, le plan et le rapport demandent au moteur et à l'état de register.tsx ; les méthodes ne lèvent que comme $. */
 export type JournalCx = {
-  store: { get: $['store']['get']; set: $['store']['set'] }
+  store: Pick<StoreSimple, 'get' | 'set'>
   fs: { write(path: string, text: string): Promise<void> }
   now(): Promise<number>
   /** Le dossier personnel de l'utilisateur, s'il est connu. */

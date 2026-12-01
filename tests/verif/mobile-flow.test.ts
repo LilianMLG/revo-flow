@@ -4,7 +4,7 @@
 // Écrits d'après le contrat de l'action mobile et de l'outil mobile, pas d'après le code.
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
-import type { On } from 'claude-code'
+import type { On, ProcessSpawnRequest } from 'claude-code'
 
 import { OSES, WINDOWS, diskKey, native, type Os } from '../helpers/os'
 
@@ -153,7 +153,7 @@ function world(on: On, os: Os = WINDOWS) {
   // L'app lancée : chaque process.spawn reçu, avec les chunks de sortie que le test décide.
   const sortie = { chunks: ['Launching lib/main.dart on SM A515F in debug mode...\n', 'A Dart VM Service on SM A515F is available at: http://127.0.0.1:61234/abcDEF=/\n'] }
   const spawns: Spawned[] = []
-  on('process.spawn', async function* (_$, e, next) {
+  on('process.spawn', async function* (_$: unknown, e: ProcessSpawnRequest, next: unknown) {
     const { rec, stream } = processus(e.argv, sortie.chunks, (next as unknown as { signal?: AbortSignal }).signal)
     spawns.push(rec)
     return { value: yield* stream() }

@@ -467,6 +467,12 @@ export function condenseUiTree(xml: string): string {
 /** Le nom du serveur MCP mobile-mcp déclaré pour le vérificateur (option mobile mcp) : ses outils sont mcp__mobile-mcp__*. */
 export const MOBILE_MCP = 'mobile-mcp'
 
+/** La version de mobile-mcp que npx lance pour le vérificateur : épinglée, jamais @latest (une version publiée demain ne change rien). */
+export const MOBILE_MCP_VERSION = '1.0.21'
+
+/** Le paquet npm du serveur mobile-mcp, à sa version épinglée. */
+export const MOBILE_MCP_PAQUET = `@mobilenext/mobile-mcp@${MOBILE_MCP_VERSION}`
+
 /** L'outil est-il un outil du serveur mobile-mcp (option mcp) ? */
 export function isMobileMcpTool(tool: string): boolean {
   return typeof tool === 'string' && tool.startsWith(`mcp__${MOBILE_MCP}__`)

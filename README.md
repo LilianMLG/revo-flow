@@ -152,6 +152,19 @@ Set in `/config`.
 | `coffreDossier` | `revo-flow/Flows` | folder for flow notes, relative to the first vault; an absolute path or one leaving the vault falls back to the default |
 | `coffreExclus` | empty | vault folders (or notes) never read, relative to the vault, separated by `;`; `.obsidian`, `.trash`, `.git` and `node_modules` are always excluded |
 
+## What revo-flow runs and sends
+
+revo-flow makes no network request of its own and collects no usage data. Everything it keeps stays on your machine, in `~/.claude/revo-flow/` and in Claude Code's plugin store. The commands below are the only things it starts, each for a reason you can see:
+
+- **Your project's checks** (lint, type check, related tests, coverage for the CRAP score): the commands it finds in your CI and `package.json`, or the ones you confirm. `/revo-flow doctor` lists them.
+- **git, and `gh` or `glab`**: only at the end of a verified flow, after you choose to open the pull request (branch, commit of the flow's files, named push, PR). They talk to your Git host with your own credentials. revo-flow never merges.
+- **Web proof**: your dev server (`npm run dev`…), started only after you agree, stopped at the end of the flow. With the `web` option set to `devtools`, the verifier also gets the Chrome DevTools MCP server (`npx chrome-devtools-mcp@1.14.0`, downloaded from npm).
+- **Mobile proof**: `adb`, the Android emulator, `xcrun simctl` and your app's run command (`flutter run`, Expo, React Native), only after you agree; the app, and an emulator it started, are stopped at the end. With the `mobile` option set to `mcp`, the verifier also gets `npx @mobilenext/mobile-mcp@1.0.21`.
+- **Obsidian vault** (optional, off by default): read at the start of a flow, one note written at the end, only in the folders you set.
+- **Claude**: the cache's tie-breaker and the sub-agents go through Claude Code's own model connection, like any other request of your session.
+
+The hosts these parts can reach are declared under `network.hosts` in `.claude-plugin/plugin.json`.
+
 ## More
 
 - [README.fr.md](README.fr.md): complete documentation (in French).

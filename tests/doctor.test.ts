@@ -223,7 +223,7 @@ describe('doctorText : la rubrique Web', () => {
     expect(find(t, 'Mobile')).toBe('Mobile       app Flutter (pubspec.yaml (flutter), android et ios) · preuve mobile au vérificateur sur votre accord, en direct sur l’appareil · outils : outil mobile de revo-flow (capture, arbre, journal, gestes)')
     expect(t).toContain('appareils : SM A515F (téléphone branché, Android 13 (API 33)), Pixel 8 (émulateur, à démarrer)')
     expect(doctorText(complet({ mobile: mobile({ app: FLUTTER, option: 'mcp' }) }))).toContain('aucun appareil vu : branchez un téléphone')
-    expect(doctorText(complet({ mobile: mobile({ app: FLUTTER, option: 'mcp' }) }))).toContain('et mobile-mcp (npx @mobilenext/mobile-mcp)')
+    expect(doctorText(complet({ mobile: mobile({ app: FLUTTER, option: 'mcp' }) }))).toContain('et mobile-mcp (npx @mobilenext/mobile-mcp@1.0.21)')
     expect(find(doctorText(complet({ mobile: mobile({ option: 'off', app: FLUTTER }) })), 'Mobile')).toBe('Mobile       preuve mobile désactivée (option mobile)')
     // Un projet web : la rubrique Web reste, pas de rubrique Mobile.
     const w = doctorText(complet({ web: web({ serveur: serveur(3000) }), mobile: mobile() }))
@@ -251,7 +251,7 @@ describe('doctorText : la rubrique Web', () => {
 
   test('pnpm, port inconnu, REVO_WEB_LOGIN défini, outils devtools', () => {
     const t = doctorText(complet({ web: web({ option: 'devtools', login: true, serveur: serveur(undefined, ['pnpm', 'run', 'dev']) }) }))
-    expect(find(t, 'Web')).toBe('Web          pnpm run dev · port inconnu (lu dans la sortie) · script dev · preuve web au vérificateur sur votre accord · outils : extension Claude in Chrome, ou Chrome DevTools MCP (npx chrome-devtools-mcp)')
+    expect(find(t, 'Web')).toBe('Web          pnpm run dev · port inconnu (lu dans la sortie) · script dev · preuve web au vérificateur sur votre accord · outils : extension Claude in Chrome, ou Chrome DevTools MCP (npx chrome-devtools-mcp@1.14.0)')
     expect(t).toContain('REVO_WEB_LOGIN défini : le serveur de dev connaît le compte de test (revo-flow ne le lit jamais)')
   })
 })
