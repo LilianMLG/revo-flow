@@ -251,7 +251,7 @@ Depuis la v3.0, le vérificateur peut **voir l'application tourner**. C'est ce q
 - **Captures** : chaque capture d'écran du vérificateur est rangée avec les sorties du flow, `~/.claude/revo-flow/verif/<date>-<flow>/capture-n.png.txt` (texte base64), décodée en `capture-n.png` quand `certutil` ou `base64` est là. Le panneau les montre (bouton **capture**) et le rapport de flow les lie.
 - **Fin** : le serveur démarré par revo-flow est toujours arrêté en fin de flow (ou par **Tout arrêter**). Un serveur qui tournait déjà n'est jamais touché.
 - **Connexion** : revo-flow ne stocke ni ne lit aucun compte de test. Si l'application demande une connexion, définis la variable d'environnement `REVO_WEB_LOGIN` pour ton serveur de dev (c'est lui qui la lit) ; revo-flow signale seulement si elle est définie ou absente (`/revo-flow doctor`, consigne du vérificateur). Le vérificateur n'entre jamais d'identifiant : une page de connexion sans la variable donne « non vérifiable ».
-- **Option `web`** (`/config`) : `extension` (défaut) : comme ci-dessus ; `devtools` : en plus, le serveur MCP **Chrome DevTools** (`npx chrome-devtools-mcp@latest --isolated`) est déclaré pour le vérificateur, en repli quand l'extension n'est pas là (`navigate_page`, `take_snapshot`, `take_screenshot`, `list_console_messages`, `list_network_requests`) ; `off` : aucune preuve web, l'action `web` répond que c'est désactivé.
+- **Option `web`** (`/config`) : `extension` (défaut) : comme ci-dessus ; `devtools` : en plus, le serveur MCP **Chrome DevTools** (`npx chrome-devtools-mcp@1.14.0 --isolated`, version épinglée) est déclaré pour le vérificateur, en repli quand l'extension n'est pas là (`navigate_page`, `take_snapshot`, `take_screenshot`, `list_console_messages`, `list_network_requests`) ; `off` : aucune preuve web, l'action `web` répond que c'est désactivé.
 - **Mesure** : le journal du graphe note la preuve web de chaque flow (état, captures, verdicts web, ko web), pour compter d'abord « combien de flows où la preuve web trouve ce que la porte n'a pas vu ».
 - **Limites** : l'extension Claude in Chrome est requise (ou l'option `devtools`) ; seuls les serveurs Nuxt, Next, Vite, Astro et Angular sont reconnus ; une application sans script `dev` n'a pas de preuve web ; un seul navigateur, une seule taille ; un `build` n'est pas servi. Une app mobile passe par la preuve mobile ci-dessous.
 
@@ -265,7 +265,7 @@ Depuis la v3.1, le même vérificateur peut **voir une app mobile tourner**, sur
 - **Ce qu'est une preuve** : l'écran vu (texte de l'arbre ou de la capture), le nombre d'exceptions, de débordements et d'erreurs du journal, et « capture n ». Une capture seule n'est pas une preuve. Le verdict du critère porte `"mobile": true`.
 - **Captures** : `~/.claude/revo-flow/verif/<date>-<flow>/capture-n.png`, avec son `capture-n.png.txt` (base64, pour le panneau). Le panneau les montre (bouton **capture**) et le rapport de flow les lie (« Preuve mobile : app Flutter « flutter run -d … » sur SM A515F, 2 captures »).
 - **Fin** : l'app lancée par revo-flow est toujours arrêtée en fin de flow (ou par **Tout arrêter**) ; l'émulateur ou le simulateur que revo-flow a démarré est éteint (`adb emu kill`, `xcrun simctl shutdown`). Un appareil déjà allumé, ou un téléphone, n'est jamais touché.
-- **Option `mobile`** (`/config`) : `appareil` (défaut) : comme ci-dessus ; `mcp` : en plus, le serveur MCP **mobile-mcp** (`npx @mobilenext/mobile-mcp@latest`) est déclaré pour le vérificateur (liste des éléments, toucher, glisser, saisie, capture sur Android et simulateur iOS), ses outils ne passent qu'une fois l'app prête ; `off` : aucune preuve mobile, l'action `mobile` répond que c'est désactivé.
+- **Option `mobile`** (`/config`) : `appareil` (défaut) : comme ci-dessus ; `mcp` : en plus, le serveur MCP **mobile-mcp** (`npx @mobilenext/mobile-mcp@1.0.21`, version épinglée) est déclaré pour le vérificateur (liste des éléments, toucher, glisser, saisie, capture sur Android et simulateur iOS), ses outils ne passent qu'une fois l'app prête ; `off` : aucune preuve mobile, l'action `mobile` répond que c'est désactivé.
 - **Mesure** : le journal du graphe note la preuve mobile de chaque flow (état, captures, verdicts mobile, ko mobile), comme la preuve web.
 - **Limites** : Flutter, Expo et React Native seulement ; pas de geste ni d'arbre des vues sur iOS (capture et journal seulement) ; pas de hot reload ; un iPhone branché n'a de capture qu'avec Flutter ; iOS demande macOS ; le premier build Gradle ou Xcode peut dépasser les 15 minutes (relance l'action `mobile`, l'app est alors déjà construite).
 
@@ -389,6 +389,19 @@ Depuis la v2.2, revo-flow découvre les agents déjà installés sur ton Claude 
 | `coffreExclus` | vide | dossiers (ou notes) du coffre jamais lus, relatifs au coffre, séparés par « ; » (`Privé ; Journal`) ; `.obsidian`, `.trash`, `.git` et `node_modules` sont toujours exclus. Sans effet si `coffre` est vide |
 
 Sur l'app desktop, `/revo-flow` n'apparaît pas toujours dans le menu `/` : tape la commande en entier, elle fonctionne.
+
+## Ce que revo-flow lance et envoie
+
+revo-flow ne fait aucune requête réseau lui-même et ne collecte aucune donnée d'usage. Ce qu'il garde reste sur la machine, dans `~/.claude/revo-flow/` et dans le store des plugins de Claude Code. Les commandes ci-dessous sont les seules qu'il lance, chacune pour une raison visible :
+
+- **Les vérifications du projet** (lint, typage, tests liés, couverture pour le score CRAP) : les commandes trouvées dans ta CI et ton `package.json`, ou celles que tu confirmes. `/revo-flow doctor` les liste.
+- **git, et `gh` ou `glab`** : seulement en fin de flow vérifié, après ta réponse à la question de livraison (branche, commit des fichiers du flow, push nommé, PR). Ils parlent à ton hébergeur Git avec tes propres identifiants. revo-flow ne fusionne jamais.
+- **Preuve web** : ton serveur de dev (`npm run dev`…), démarré seulement après ton accord, arrêté en fin de flow. Avec l'option `web` à `devtools`, le vérificateur reçoit aussi le serveur MCP Chrome DevTools (`npx chrome-devtools-mcp@1.14.0`, téléchargé depuis npm).
+- **Preuve mobile** : `adb`, l'émulateur Android, `xcrun simctl` et la commande de lancement de l'app (`flutter run`, Expo, React Native), seulement après ton accord ; l'app, et l'émulateur s'il l'a démarré, sont arrêtés à la fin. Avec l'option `mobile` à `mcp`, le vérificateur reçoit aussi `npx @mobilenext/mobile-mcp@1.0.21`.
+- **Coffre Obsidian** (facultatif, éteint par défaut) : lu au lancement d'un flow, une note écrite à la fin, seulement dans les dossiers réglés.
+- **Claude** : le départage du cache et les sous-agents passent par la connexion de Claude Code au modèle, comme toute autre requête de ta session.
+
+Les hôtes que ces parties peuvent joindre sont déclarés sous `network.hosts` dans `.claude-plugin/plugin.json`.
 
 ## Développement
 
