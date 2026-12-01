@@ -232,3 +232,19 @@ describe('lisNoter', () => {
     expect(lisNoter({ liens: ['Router', ''] })).toEqual({ liens: ['Router'] })
   })
 })
+
+describe('renduNoteFlow : fichiers selon git', () => {
+  test('les fichiers vus par git seul sont marqués « hors outils », la mention suit la liste', () => {
+    const t = renduNoteFlow(entree({ fichiers: ['a.ts', 'gen.ts', 'fmt.ts'], horsOutils: ['gen.ts', 'fmt.ts'], fichiersMention: '1 fichier marqué par les outils mais identique au départ selon git, non listé' }), index)
+    expect(sectionDe(t, '### Fichiers modifiés')).toContain('- a.ts\n- gen.ts (hors outils)\n- fmt.ts (hors outils)\n\n*1 fichier marqué par les outils mais identique au départ selon git, non listé*\n')
+  })
+
+  test('git indisponible : la liste des outils et la mention ; une liste vide garde sa mention', () => {
+    expect(sectionDe(renduNoteFlow(entree({ fichiersMention: 'liste des outils : git indisponible' }), index), '### Fichiers modifiés')).toContain('- hooks/secrets.ts\n\n*liste des outils : git indisponible*\n')
+    const vide = renduNoteFlow(entree({ fichiers: [], fichiersMention: '2 fichiers marqués par les outils mais identiques au départ selon git, non listés' }), index)
+    expect(sectionDe(vide, '### Fichiers modifiés')).toContain('\n*2 fichiers marqués')
+    // La mention est une ligne à part, pas un fichier de la liste.
+    expect(sectionDe(vide, '### Fichiers modifiés')).not.toContain('- *')
+    expect(renduNoteFlow(entree({ fichiers: [] }), index)).not.toContain('### Fichiers modifiés')
+  })
+})

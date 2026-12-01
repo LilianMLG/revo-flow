@@ -36,6 +36,12 @@ describe('estLeger', () => {
   })
 })
 
+describe('la consigne : effort des tâches annexes', () => {
+  test('l’éclaireur Explore et les agents de recherche ou de résumé prennent l’effort low', () => {
+    expect(leadBrief(true, true, true, false, true)).toMatch(/effort \(low à xhigh ; low pour l'éclaireur Explore et les agents de pure recherche de fichiers ou de résumé\)/)
+  })
+})
+
 describe('les textes du mode léger', () => {
   test('consigne : sans mention du mode léger quand l’option est à false, la revue reste obligatoire sans réserve', () => {
     const sans = leadBrief(true, true, true, false, true, false)

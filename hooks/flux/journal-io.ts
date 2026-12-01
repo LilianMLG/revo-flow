@@ -8,6 +8,7 @@ import type { CacheStats } from '../../types/cache'
 import type { VerifJournal } from '../../types/verif'
 import { budgetOfFlow, budgetPlanLine, ceilingOf, estimate, flowBudget, flowCost } from '../budget'
 import { addToJournal, dayKey, journalOf, planMarkdown, slug, total, type JournalEntry, type PlanInput } from '../lib'
+import type { GitFlow } from '../livraison'
 import { rapportMarkdown } from '../rapport'
 import { normalizePath } from '../cache/store'
 import type { Avale } from '../erreurs'
@@ -34,6 +35,8 @@ export type JournalCx = {
   setFlow(change: (f: Flow) => Flow): Promise<unknown>
   /** La racine du projet du flow : celle de la porte, du cache, sinon du dépôt de la session. */
   projectRoot(): Promise<string | undefined>
+  /** Ce que git disait à la fin du flow (relevé par finishFlow) ; null : git indisponible. Absent : la liste des outils, sans mention. */
+  etatGit?(flowId: string): Promise<GitFlow>
   papercuts: PapercutsEtat
   /** Garde la trace d'une erreur avalée par un `.catch` (doctor la montre) ; rend undefined, ou le repli. */
   avale: Avale
@@ -181,6 +184,7 @@ export async function writeRapport(
     ...rapportPorte(g),
     cache: (await cx.lireStats())?.flow,
     ...(await rapportExtras(cx, flow, lead)),
+    ...(await gitDuRapport(cx, flow)),
     ...papercuts,
     coffre: await coffreP.catch(() => undefined),
   })
@@ -202,6 +206,12 @@ async function gardeRapport(cx: JournalCx, flowId: string, path: string): Promis
 /** Les papercuts et la trajectoire du flow pour le rapport ; rien avec l'option papercuts à off. */
 function papercutsRapport(cx: JournalCx, flow: Flow): { papercuts?: Papercut[]; trajectoires?: ReturnType<typeof trajectoiresOf> } {
   return cx.opts.papercuts ? { papercuts: flowPapercutsOf(cx.papercuts, flow), trajectoires: trajectoiresOf(cx.papercuts, flow) } : {}
+}
+
+/** L'état git de la fin du flow pour le rapport (fichiers modifiés selon git) ; rien quand le contexte ne sait pas le lire. */
+async function gitDuRapport(cx: JournalCx, flow: Flow): Promise<{ git?: GitFlow }> {
+  const git = await cx.etatGit?.(flow.id)
+  return git === undefined ? {} : { git }
 }
 
 /** Ce que le rapport reçoit en plus (v3.6) : les fichiers touchés hors du plan, le budget, la racine du dépôt (fichiers hors dépôt écartés). */

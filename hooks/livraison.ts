@@ -103,6 +103,101 @@ export function fichiersDeLivraison(marques: string[], statut: StatusEntry[], de
   return { fichiers, dejaSales, horsOutils: fichiers.filter(p => !marque.has(p) && !depart.has(p)) }
 }
 
+/** Ce que git dit à la fin du flow : le statut (git status --porcelain -z) et ce qu'il disait au lancement (departComplet de la porte). */
+export type EtatGit = {
+  statut: StatusEntry[]
+  depart: Set<string>
+  /**
+   * Les chemins changés par les commits du flow (git log --no-merges --first-parent --since=<début du flow> depuis le commit de départ) :
+   * un commit fait pendant le flow vide git status ; ceux qu'un pull ou un merge apporte n'en sont pas. Absent : non relevé.
+   */
+  commits?: Set<string>
+  /** Parmi les fichiers marqués, ceux que git suit (git ls-files) : un marqué non suivi (ignoré) n'est jamais dit identique au départ. Absent : non relevé. */
+  suivis?: Set<string>
+}
+
+/** L'état git du rapport : relevé ; `null` : git n'a pas pu répondre ; `'sans-depart'` : pas de porte, donc pas d'état au lancement à comparer. */
+export type GitFlow = EtatGit | null | 'sans-depart'
+
+/** Un fichier marqué par un outil du flow : `p` relatif à la racine du dépôt (pour la comparer à git), `rel` tel que le rapport l'affiche. */
+export type MarqueFlow = { p: string; rel: string; count: number; by?: string; reason?: string; conflict?: string[] }
+
+/**
+ * Un fichier modifié pendant le flow : marqué par un outil (avec l'agent auteur, la raison, le compte) ou `horsOutils` (git le voit
+ * changé, aucun outil ne l'a marqué : commande shell, formateur). `supprime` : supprimé ; `depuis` : renommé depuis ce chemin.
+ */
+export type FichierFlow = MarqueFlow & { horsOutils: boolean; supprime?: boolean; depuis?: string }
+
+/**
+ * La liste des fichiers du flow. `identiques` : les marqués que git voit identiques au départ (écartés). `indisponible` : la liste est
+ * celle des outils, parce que git n'a pas pu répondre (`'git'`) ou qu'il n'y avait pas de porte, donc pas de départ (`'depart'`).
+ */
+export type FichiersFlow = { fichiers: FichierFlow[]; identiques: number; indisponible: false | 'git' | 'depart' }
+
+/** Les renommages du statut : chemin d'arrivée → chemin de départ (une copie garde sa source, elle n'est pas un renommage). */
+const renommagesDe = (statut: StatusEntry[]): Map<string, string> =>
+  new Map(statut.flatMap(e => (e.from !== undefined && (e.x === 'R' || e.y === 'R') ? [[e.p, e.from] as [string, string]] : [])))
+
+/** Les chemins que git voit supprimés (de l'index ou du disque). */
+const supprimesDe = (statut: StatusEntry[]): Set<string> => new Set(statut.filter(e => e.x === 'D' || e.y === 'D').map(e => e.p))
+
+/** Un marqué que git ne suit pas, quand le relevé des suivis existe. */
+const nonSuivi = (git: EtatGit, p: string): boolean => git.suivis !== undefined && !git.suivis.has(p)
+
+/** Les chemins de git sous le préfixe du projet (git rev-parse --show-prefix), rendus relatifs à lui ; les autres sont écartés. */
+export function sousLePrefixe(chemins: Iterable<string>, prefixe: string): Set<string> {
+  const tous = [...chemins]
+  return new Set(prefixe ? tous.filter(p => p.startsWith(prefixe)).map(p => p.slice(prefixe.length)) : tous)
+}
+
+/**
+ * L'état git vu depuis un projet qui est un sous-dossier du dépôt : git status et git log donnent leurs chemins depuis la racine du
+ * dépôt, les marques des outils et git ls-files depuis celle du projet. Sans préfixe, l'état tel quel.
+ */
+export function etatSousLePrefixe(git: EtatGit, prefixe: string): EtatGit {
+  if (!prefixe) return git
+  const rel = (p: string) => p.slice(prefixe.length)
+  const statut = git.statut.filter(e => e.p.startsWith(prefixe)).map(e => ({ ...e, p: rel(e.p), ...(e.from?.startsWith(prefixe) ? { from: rel(e.from) } : {}) }))
+  return { ...git, statut, depart: sousLePrefixe(git.depart, prefixe), ...(git.commits ? { commits: sousLePrefixe(git.commits, prefixe) } : {}) }
+}
+
+/** Le statut, complété des chemins changés par des commits depuis le départ que git status ne voit plus (comme des modifications). */
+function avecCommits(git: EtatGit): StatusEntry[] {
+  const vus = cheminsChanges(git.statut)
+  return [...git.statut, ...[...(git.commits ?? [])].filter(p => !vus.has(p)).map(p => ({ x: ' ', y: 'M', p }))]
+}
+
+/**
+ * Les fichiers modifiés du flow pour le rapport et la note, calculés par git quand il répond : les marqués par un outil que git voit
+ * changés (status, ou commits depuis le commit de départ), ou déjà sales au départ, plus ceux que git voit changés sans qu'aucun outil
+ * les ait marqués (`horsOutils`). Un marqué que git voit identique au départ n'est pas listé, il est compté (`identiques`). Sans git
+ * (`null`, commande en échec ou hors dépôt) ou sans départ (`'sans-depart'`) : la liste des outils telle quelle, `indisponible` dit
+ * pourquoi ; `undefined` (git non demandé) : la liste des outils, sans mention.
+ * Réutilise fichiersDeLivraison : même définition de « changé pendant le flow » que la livraison.
+ */
+export function fichiersDuFlow(marques: MarqueFlow[], git: GitFlow | undefined): FichiersFlow {
+  if (!git || typeof git === 'string') return { fichiers: marques.map(m => ({ ...m, horsOutils: false })), identiques: 0, indisponible: git === null ? 'git' : git === 'sans-depart' ? 'depart' : false }
+  const statut = avecCommits(git)
+  const { fichiers: changes, horsOutils } = fichiersDeLivraison(marques.map(m => m.p), statut, git.depart)
+  const vus = new Set(changes)
+  const renommes = renommagesDe(statut)
+  const sources = new Set(renommes.values())
+  const supprimes = supprimesDe(statut)
+  const detail = (f: FichierFlow): FichierFlow => ({ ...f, ...(supprimes.has(f.p) ? { supprime: true } : {}), ...(renommes.has(f.p) ? { depuis: renommes.get(f.p)! } : {}) })
+  // Un fichier déjà sale au départ et marqué reste listé : git ne dit pas s'il est revenu à ce qu'il était au départ. Un marqué que
+  // git ne suit pas (ignoré, absent du status) reste listé aussi : git ne peut pas dire qu'il est identique.
+  const gardes = marques.filter(m => vus.has(m.p) || git.depart.has(m.p) || nonSuivi(git, m.p))
+  const hors = horsOutils.filter(p => !sources.has(p)).map(p => ({ p, rel: p, count: 0, horsOutils: true }))
+  return { fichiers: [...gardes.map(m => ({ ...m, horsOutils: false })), ...hors].map(detail), identiques: marques.length - gardes.length, indisponible: false }
+}
+
+/** La mention courte à mettre sous la liste : git indisponible (liste des outils) ou les marqués écartés car identiques au départ ; undefined sans rien à dire. */
+export function mentionFichiers(r: FichiersFlow): string | undefined {
+  if (r.indisponible) return r.indisponible === 'depart' ? 'liste des outils : départ inconnu' : 'liste des outils : git indisponible'
+  const s = r.identiques > 1 ? 's' : ''
+  return r.identiques ? `${plural(r.identiques, 'fichier')} marqué${s} par les outils mais identique${s} au départ selon git, non listé${s}` : undefined
+}
+
 /** La branche distante où pousser : celle que suit la branche courante sur origin (`origin/feature-x` → `feature-x`), sinon la même. */
 export function cibleDistante(amont: string | undefined, branche: string): string {
   const a = (amont ?? '').trim()

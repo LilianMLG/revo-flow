@@ -122,6 +122,8 @@ export type Gate = {
   saleAuDepart: Set<string>
   /** Tout ce que git status voyait au lancement, suppressions et sources de renommage comprises (la livraison s'y compare). */
   departComplet: Set<string>
+  /** La porte a été restaurée après un rechargement du mod : departComplet est perdu (vide), le rapport ne s'y compare pas. */
+  departInconnu?: true
   base?: Promise<void>
   baseEnCours?: boolean
   /** Un fichier a été modifié pendant que la base tournait : elle n'est pas gardée (elle compterait des erreurs du flow comme préexistantes). */

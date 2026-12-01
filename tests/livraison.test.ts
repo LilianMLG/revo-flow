@@ -24,6 +24,10 @@ import {
   etatCli,
   finLivraison,
   fichiersDeLivraison,
+  etatSousLePrefixe,
+  fichiersDuFlow,
+  mentionFichiers,
+  sousLePrefixe,
   forgeDe,
   hoteDuRemote,
   hotesGh,
@@ -278,5 +282,92 @@ describe('revue de la PR #4', () => {
     expect(etatCli({ ok: false, lance: true, code: 1, sortie: 'x509: certificate signed by unknown authority' })).toBe('erreur')
     expect(conseilCli('glab', 'erreur', 'git.corp', 'x509: certificate signed by unknown authority\nautre')).toBe('glab en erreur sur git.corp (x509: certificate signed by unknown authority)')
     expect(doctorLivraison({ option: true, forge: { forge: 'gitlab', hote: 'git.corp' }, glab: 'erreur', detail: 'dial tcp: i/o timeout' })).toContain('glab en erreur sur git.corp (dial tcp: i/o timeout)')
+  })
+})
+
+describe('fichiersDuFlow (fichiers modifiés du rapport, calculés par git)', () => {
+  const st = (x: string, y: string, p: string, from?: string) => ({ x, y, p, ...(from ? { from } : {}) })
+  const m = (p: string, by = 'api') => ({ p, rel: p, count: 1, by, reason: 'r' })
+
+  test('les marqués que git voit changés, puis ceux que seul git voit (hors outils), triés ; la raison et l’agent suivent', () => {
+    const r = fichiersDuFlow([m('b.ts'), m('a.ts', 'front')], { statut: [st(' ', 'M', 'a.ts'), st(' ', 'M', 'b.ts'), st('?', '?', 'z.gen.ts'), st(' ', 'M', 'fmt.ts')], depart: new Set() })
+    expect(r.fichiers.map(f => [f.p, f.horsOutils])).toEqual([['b.ts', false], ['a.ts', false], ['fmt.ts', true], ['z.gen.ts', true]])
+    expect(r.fichiers[1]).toMatchObject({ by: 'front', reason: 'r', count: 1 })
+    expect(r).toMatchObject({ identiques: 0, indisponible: false })
+    expect(mentionFichiers(r)).toBeUndefined()
+  })
+
+  test('un marqué que git ne voit pas changé est écarté et compté ; déjà sale au départ, il reste listé', () => {
+    const git = { statut: [st(' ', 'M', 'a.ts')], depart: new Set(['sale.ts']) }
+    const r = fichiersDuFlow([m('a.ts'), m('identique.ts'), m('sale.ts')], git)
+    expect(r.fichiers.map(f => f.p)).toEqual(['a.ts', 'sale.ts'])
+    expect(r.identiques).toBe(1)
+    expect(mentionFichiers(r)).toBe('1 fichier marqué par les outils mais identique au départ selon git, non listé')
+    expect(mentionFichiers({ ...r, identiques: 2 })).toBe('2 fichiers marqués par les outils mais identiques au départ selon git, non listés')
+  })
+
+  test('un fichier sale au départ, non marqué, n’est pas du flow', () => {
+    const r = fichiersDuFlow([], { statut: [st(' ', 'M', 'notes.md')], depart: new Set(['notes.md']) })
+    expect(r.fichiers).toEqual([])
+  })
+
+  test('suppression : marquée ou hors outils, elle se dit ; renommage : un seul chemin, l’arrivée, avec sa source', () => {
+    const r = fichiersDuFlow([m('a.ts')], { statut: [st(' ', 'D', 'a.ts'), st('D', ' ', 'mort.ts'), st('R', ' ', 'b.ts', 'avant.ts')], depart: new Set() })
+    expect(r.fichiers.map(f => [f.p, f.supprime ?? false, f.depuis ?? ''])).toEqual([['a.ts', true, ''], ['b.ts', false, 'avant.ts'], ['mort.ts', true, '']])
+    // Une copie n'est pas un renommage : sa source n'est pas retirée de la liste.
+    expect(fichiersDuFlow([], { statut: [st('C', ' ', 'c.ts', 'a.ts')], depart: new Set() }).fichiers.map(f => [f.p, f.depuis])).toEqual([['c.ts', undefined]])
+    // Un renommage fait avant le flow n'est pas du flow.
+    expect(fichiersDuFlow([], { statut: [st('R', ' ', 'b.ts', 'a.ts')], depart: new Set(['a.ts', 'b.ts']) }).fichiers).toEqual([])
+  })
+
+  test('sans git (null) : la liste des outils telle quelle, indisponible ; non demandé (undefined) : la même, sans mention', () => {
+    const l = [m('a.ts'), m('b.ts')]
+    const sans = fichiersDuFlow(l, null)
+    expect(sans.fichiers.map(f => f.p)).toEqual(['a.ts', 'b.ts'])
+    expect(sans.fichiers.every(f => !f.horsOutils)).toBe(true)
+    expect(sans).toMatchObject({ identiques: 0, indisponible: 'git' })
+    expect(mentionFichiers(sans)).toBe('liste des outils : git indisponible')
+    // Pas de porte, donc pas de départ : la même liste, la mention le dit.
+    const sansDepart = fichiersDuFlow(l, 'sans-depart')
+    expect(sansDepart.fichiers.map(f => f.p)).toEqual(['a.ts', 'b.ts'])
+    expect(sansDepart.indisponible).toBe('depart')
+    expect(mentionFichiers(sansDepart)).toBe('liste des outils : départ inconnu')
+    const nonDemande = fichiersDuFlow(l, undefined)
+    expect(nonDemande.indisponible).toBe(false)
+    expect(mentionFichiers(nonDemande)).toBeUndefined()
+  })
+
+  test('un marqué commité pendant le flow (status vide) reste listé si le diff depuis le commit de départ le contient ; sinon écarté', () => {
+    const git = { statut: [], depart: new Set<string>(), commits: new Set(['a.ts']) }
+    const r = fichiersDuFlow([m('a.ts'), m('b.ts')], git)
+    expect(r.fichiers.map(f => f.p)).toEqual(['a.ts'])
+    expect(r.identiques).toBe(1)
+    // Commité sans outil (git commit -a dans une commande) : listé hors outils ; déjà sale au départ et non marqué : pas du flow.
+    const hors = fichiersDuFlow([], { statut: [], depart: new Set(['sale.ts']), commits: new Set(['gen.ts', 'sale.ts']) })
+    expect(hors.fichiers.map(f => [f.p, f.horsOutils])).toEqual([['gen.ts', true]])
+    // Diff non relevé : seul git status décide, comme avant.
+    expect(fichiersDuFlow([m('a.ts')], { statut: [], depart: new Set() }).fichiers).toEqual([])
+  })
+
+  test('un marqué que git ne suit pas (ignoré : .env.local, dist/) reste listé, jamais dit identique ; suivi et inchangé, il est écarté', () => {
+    const git = { statut: [], depart: new Set<string>(), suivis: new Set(['suivi.ts']) }
+    const r = fichiersDuFlow([m('.env.local'), m('suivi.ts')], git)
+    expect(r.fichiers.map(f => [f.p, f.horsOutils])).toEqual([['.env.local', false]])
+    expect(r.identiques).toBe(1)
+  })
+
+  test('projet dans un sous-dossier du dépôt : les chemins de git sont ramenés au projet, ceux d’ailleurs écartés', () => {
+    expect([...sousLePrefixe(['front/a.ts', 'back/b.ts'], 'front/')]).toEqual(['a.ts'])
+    expect([...sousLePrefixe(['a.ts'], '')]).toEqual(['a.ts'])
+    const git = etatSousLePrefixe({ statut: [st(' ', 'M', 'front/a.ts'), st(' ', 'M', 'back/b.ts'), st('R', ' ', 'front/c.ts', 'front/vieux.ts')], depart: new Set(['front/sale.ts', 'back/x.ts']), commits: new Set(['front/d.ts', 'back/e.ts']) }, 'front/')
+    expect(git.statut.map(e => [e.p, e.from])).toEqual([['a.ts', undefined], ['c.ts', 'vieux.ts']])
+    expect([...git.depart]).toEqual(['sale.ts'])
+    expect([...(git.commits ?? [])]).toEqual(['d.ts'])
+    const r = fichiersDuFlow([m('a.ts')], git)
+    expect(r.fichiers.map(f => [f.p, f.horsOutils])).toEqual([['a.ts', false], ['c.ts', true], ['d.ts', true]])
+    expect(r.identiques).toBe(0)
+    // Sans préfixe : l'état tel quel.
+    const brut = { statut: [st(' ', 'M', 'a.ts')], depart: new Set<string>() }
+    expect(etatSousLePrefixe(brut, '')).toBe(brut)
   })
 })

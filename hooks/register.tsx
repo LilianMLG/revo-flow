@@ -11,7 +11,9 @@ import type { AgentDef, CatalogueIo } from '../types/agents'
 import type { VerifJournal, VerifMode, VerifView } from '../types/verif'
 import { computeStats, tokensOf } from './cache/graph'
 import { catalogue, catalogueBrief, trouveAgent } from './agents/catalogue'
-import { buildMechanical, loadGraph, normalizePath, resolveProject, type Io } from './cache/store'
+import { buildMechanical, loadGraph, normalizePath, parseStatus, resolveProject, type Io } from './cache/store'
+import { etatSousLePrefixe, type GitFlow } from './livraison'
+import { fichiersRapport } from './rapport'
 import {
   BUILDER,
   INDEXER,
@@ -816,11 +818,17 @@ async function noteStopSauteIn($: $) {
 async function finishFlow($: $) {
   const flow = await read($, flowA)
   if (!flow || flow.phase === 'done') return
+  const gitP = lireGitFin($, flow.id, flow.startedAt)
+  gitFins.set(flow.id, gitP)
+  // Seuls les derniers flows gardent leur relevé : un rapport attend sa porte, un flow suivant peut finir avant.
+  for (const id of [...gitFins.keys()].slice(0, -5)) gitFins.delete(id)
   const now = await $.clock.now()
   await setFlow($, f => ({ ...f, phase: 'done', endedAt: now }))
   const lead = await read($, leadA)
   const cost = lead.costUsd + flow.agents.reduce((sum, a) => sum + a.costUsd, 0)
-  const files = (await read($, entries)).length
+  // Les fichiers du flow comptés comme le rapport : selon git quand il répond, sinon les marques des outils.
+  const racine = await projectRoot($).catch(() => undefined)
+  const files = fichiersRapport({ entries: await read($, entries), ...(racine ? { racine } : {}), git: await gitP }).fichiers.length
   // Le serveur de dev de la preuve web s'arrête avec le flow, avant le journal (verifJournal) et le rapport : ils le disent arrêté,
   // captures comprises.
   await stopProofs(porteCx($), gate?.flowId === flow.id ? gate : undefined)
@@ -863,6 +871,47 @@ async function finishFlow($: $) {
       if (line) $.ui.toast(`revo-flow · « ${flow.title} » : ${line}`)
     })
     .catch(avale('fin.verification'))
+}
+
+/**
+ * Ce que git voit maintenant dans le dépôt du flow : git status, les fichiers des commits du flow (git log depuis le commit de départ,
+ * sans merge, sur la branche, depuis le début du flow : un commit fait pendant le flow vide le status, un pull n'est pas du flow) et,
+ * parmi les fichiers marqués, ceux que git suit (git ls-files) ; avec ce qu'il voyait au lancement (la porte). Chemins ramenés au
+ * projet quand il est un sous-dossier du dépôt (git rev-parse --show-prefix). 'sans-depart' : pas de porte, ou porte restaurée après un
+ * rechargement (départ perdu) ; null : git absent, hors dépôt, sortie coupée ou commande en échec. Le rapport garde alors la liste des outils.
+ */
+async function lireGitFin($: $, flowId: string, debut: number): Promise<GitFlow> {
+  const g = gate?.flowId === flowId ? gate : undefined
+  if (!g || g.departInconnu) return 'sans-depart'
+  try {
+    const git = (args: string[]) => $.process.run(['git', '-c', 'core.quotepath=false', ...args], { cwd: g.ref.racine, timeoutMs: 15_000 })
+    const [statut, prefixe] = await Promise.all([git(['status', '--porcelain', '-z', '--untracked-files=all']), git(['rev-parse', '--show-prefix'])])
+    if (!sortieLue(statut) || !sortieLue(prefixe)) return null
+    const commits = g.commit ? await git(['log', '--no-merges', '--first-parent', `--since=${new Date(debut).toISOString()}`, '--name-only', '--format=', '-z', `${g.commit}..HEAD`]) : undefined
+    const marques = await marquesRelatives($, g.ref.racine)
+    const suivis = marques.length ? await git(['ls-files', '-z', '--', ...marques]) : undefined
+    return etatSousLePrefixe({
+      statut: parseStatus(statut.stdout),
+      depart: g.departComplet,
+      ...(commits && sortieLue(commits) ? { commits: cheminsZ(commits.stdout) } : {}),
+      ...(suivis && sortieLue(suivis) ? { suivis: cheminsZ(suivis.stdout) } : {}),
+    }, prefixe.stdout.trim())
+  } catch (err) {
+    avale('process.git')(err)
+    return null
+  }
+}
+
+/** Une sortie de git utilisable : code 0 et sortie entière. */
+const sortieLue = (r: { exitCode: number | null; isStdoutTruncated?: boolean }) => r.exitCode === 0 && !r.isStdoutTruncated
+
+/** Les chemins d'une sortie -z de git, normalisés. */
+const cheminsZ = (out: string) => new Set(out.split('\0').map(s => s.replace(/^\n+/, '')).filter(Boolean).map(normalizePath))
+
+/** Les fichiers marqués par les outils du flow, relatifs à la racine du projet ; ceux d'ailleurs sont écartés. */
+async function marquesRelatives($: $, racine: string): Promise<string[]> {
+  const rels = (await read($, entries)).map(e => relTo(racine, e.path)?.replace(/\\/g, '/') ?? '')
+  return rels.filter(p => p !== '' && !/^(?:\.\.(?:\/|$)|\/|[A-Za-z]:)/.test(p))
 }
 
 /** « arrêté », ou « arrêté (budget) » quand le plafond du budget l'a arrêté. */
@@ -1006,6 +1055,8 @@ async function registerIndexer($: $) {
 // ── Vérification du flow (v2, docs/rd-v2/conception.md) ──────────────────
 
 let gate: Gate | undefined
+/** Ce que git voyait à la fin du flow (relevé au début de finishFlow, avant que la porte ne lance ses commandes) : les fichiers modifiés du rapport et de la note de flow. */
+const gitFins = new Map<string, Promise<GitFlow>>()
 /** Les sous-agents vérificateurs (revo-flow:verifier) : leur Bash est filtré, leur réponse donne les verdicts. */
 const verifierAgents = new Set<string>()
 /** Les vérificateurs lancés qui n'ont pas encore rendu leur réponse : tant qu'il y en a un, le flow ne se clôt pas. */
@@ -1105,6 +1156,7 @@ function fluxCx($: $): PorteCx & CommandeCx & LivraisonCx & JournalCx & Papercut
     store: { get: key => $.store.get(key), set: (key, value) => $.store.set(key, value), delete: key => $.store.delete(key), keys: () => $.store.keys() },
     home: () => ioOf($).home(),
     racineProjet: () => projectRoot($),
+    etatGit: async flowId => (await gitFins.get(flowId)) ?? null,
     leadModel: async () => (await read($, leadA)).modelId,
     sessionModel: () => $.session.model(),
     lireFlowCache: () => read($, flowCacheA),

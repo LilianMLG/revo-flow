@@ -2,7 +2,9 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { enClair, rapportMarkdown, type RapportInput } from '../hooks/rapport'
+import { enClair, fichiersRapport, rapportMarkdown, type RapportInput } from '../hooks/rapport'
+import type { StatusEntry } from '../hooks/cache/store'
+import type { EtatGit } from '../hooks/livraison'
 import { cheminRapport, coffreField } from '../hooks/flux/journal-io'
 import { gardeJournal } from '../hooks/flux/garde-io'
 import { fmt } from '../hooks/lib'
@@ -47,6 +49,9 @@ function world(on: On, os: Os = WINDOWS) {
   const tracked: Record<string, string> = {}
   // git diff <blob> <blob> (action diff du cache) : la sortie que le test décide, et les appels reçus.
   const gitDiff = { out: '', calls: [] as string[][] }
+  // En fin de flow, ce que le test décide : git status --porcelain -z, git log --name-only -z (fichiers des commits du flow), le préfixe
+  // du projet dans le dépôt (rev-parse --show-prefix) et les fichiers marqués que git ne suit pas (ls-files).
+  const gitFin = { status: '', diff: '', prefixe: '', nonSuivis: [] as string[] }
   const runs: string[][] = []
   // Les hash git des fichiers (hash-object) et la sortie de tsc, que les tests de la vérification font varier.
   const hashes: Record<string, string> = {}
@@ -58,8 +63,12 @@ function world(on: On, os: Os = WINDOWS) {
       gitDiff.calls.push([...e.argv])
       return out(gitDiff.out)
     }
+    // git ls-files -z -- <fichiers marqués> (fin de flow) : tous suivis, sauf ceux que le test met dans gitFin.nonSuivis.
+    if (e.argv.includes('ls-files') && e.argv.includes('--')) return out(e.argv.slice(e.argv.indexOf('--') + 1).filter(p => !gitFin.nonSuivis.includes(p)).map(p => `${p}\0`).join(''))
     if (e.argv.includes('ls-files')) return out(Object.entries(tracked).map(([p, h]) => `100644 ${h.padEnd(40, '0')} 0\t${p}\0`).join(''))
-    if (e.argv.includes('status') || e.argv.includes('log') || e.argv.includes('diff')) return out('')
+    if (e.argv.includes('--name-only')) return out(gitFin.diff)
+    if (e.argv.includes('status')) return out(gitFin.status)
+    if (e.argv.includes('log') || e.argv.includes('diff')) return out('')
     if (e.argv.includes('--short')) return out('abc1234\n')
     // git hash-object (manifestes, tests gelés) : le hash que le test décide, sinon un hash fixe.
     if (e.argv.includes('hash-object')) {
@@ -67,6 +76,7 @@ function world(on: On, os: Os = WINDOWS) {
       const list = paths.length ? paths : [e.argv.at(-1)!]
       return out(`${list.map(p => hashes[p] ?? H0).join('\n')}\n`)
     }
+    if (e.argv.includes('--show-prefix')) return out(`${gitFin.prefixe}\n`)
     if (e.argv.includes('rev-parse') && !e.argv.includes('--abbrev-ref')) return out(`${COMMIT}\n`)
     // Les commandes de vérification : la sortie de tsc que le test décide (cmd /c sous Windows compris).
     if (e.argv.includes('tsc')) return { value: { ...verifRun.tsc, isStdoutTruncated: false, isStderrTruncated: false } }
@@ -211,6 +221,7 @@ function world(on: On, os: Os = WINDOWS) {
     states,
     tracked,
     gitDiff,
+    gitFin,
     haiku,
     runs,
     hashes,
@@ -380,8 +391,10 @@ test('rapportMarkdown : sans porte, sans critères, sans fichiers ni cache, chaq
 // ── Fin de flow, fichier et bouton ───────────────────────────────────────
 
 /** Le flow fini : un fichier du dépôt modifié par « Front panier » (chemin de la machine : le rapport écarte ceux hors du dépôt). */
-const finish = async ($: Engine, w: ReturnType<typeof world>, os: Os = WINDOWS) => {
+const finish = async ($: Engine, w: ReturnType<typeof world>, os: Os = WINDOWS, enCours?: () => void) => {
   const { front, api } = await twoRunning($, w)
+  // Ce que git voit à la fin se décide après le lancement : la porte a relevé l'état de départ (propre).
+  enCours?.()
   await $.tool.call({ tool: 'Edit', file_path: native(os, 'Documents', 'Front', 'ui-vel', 'components', 'Basket.vue'), agentId: front, tool_use_id: 'u1' } as never)
   for (const id of [front, api]) {
     w.status[id] = 'completed'
@@ -403,9 +416,14 @@ async function twoRunning($: Engine, w: ReturnType<typeof world>) {
 for (const os of OSES) {
   test(`rapport.md (${os.nom}) : écrit en fin de flow dans ~/.claude/revo-flow/rapports, le bouton du panneau l'ouvre`, async ($, on) => {
     const w = world(on, os)
-    await finish($, w, os)
+    // git voit le fichier modifié par l'agent, et un fichier généré par une commande que aucun outil n'a marqué.
+    await finish($, w, os, () => {
+      w.gitFin.status = ' M components/Basket.vue\0?? api/schema.generated.ts\0'
+    })
     const md = w.disk['/Users/x/.claude/revo-flow/rapports/code-promo-panier.md']
     expect(md).toBeDefined()
+    expect(md!).toContain('### hors outils (commande ou formateur) (1)\n\n- `api/schema.generated.ts`')
+    expect(w.notified.join('\n')).toContain('2 fichiers')
     expect(md!).toMatch(/^# Rapport : Code promo panier\n/)
     expect(md!).toContain('## Fichiers modifiés')
     expect(md!).toContain('### Front panier (1)')
@@ -428,6 +446,47 @@ for (const os of OSES) {
     }
   })
 }
+
+test('rapport.md : un fichier marqué commité pendant le flow (git status vide) reste listé grâce au diff depuis le commit de départ', async ($, on) => {
+  const w = world(on)
+  await finish($, w, WINDOWS, () => {
+    w.gitFin.diff = 'components/Basket.vue\0'
+  })
+  const md = w.disk['/Users/x/.claude/revo-flow/rapports/code-promo-panier.md']!
+  expect(md).toContain('### Front panier (1)\n\n- `components/Basket.vue`')
+  expect(md).not.toContain('identique au départ')
+  // Les commits du flow seulement : sans merge, sur la branche, depuis le début du flow (un pull n'en fait pas partie).
+  expect(w.runs.some(r => r.includes('log') && r.includes('--no-merges') && r.includes('--first-parent') && r.some(a => a.startsWith('--since=')) && r.includes(`${COMMIT}..HEAD`))).toBe(true)
+})
+
+test('rapport.md : un fichier marqué que git ne suit pas (ignoré) reste listé, sans mention « identique »', async ($, on) => {
+  const w = world(on)
+  await finish($, w, WINDOWS, () => {
+    w.gitFin.nonSuivis = ['components/Basket.vue']
+  })
+  const md = w.disk['/Users/x/.claude/revo-flow/rapports/code-promo-panier.md']!
+  expect(md).toContain('### Front panier (1)\n\n- `components/Basket.vue`')
+  expect(md).not.toContain('identique au départ')
+})
+
+test('rapport.md : projet dans un sous-dossier du dépôt, les chemins de git ramenés au projet', async ($, on) => {
+  const w = world(on)
+  await finish($, w, WINDOWS, () => {
+    w.gitFin.prefixe = 'front/'
+    w.gitFin.status = ' M front/components/Basket.vue\0 M back/serveur.ts\0'
+  })
+  const md = w.disk['/Users/x/.claude/revo-flow/rapports/code-promo-panier.md']!
+  expect(md).toContain('### Front panier (1)\n\n- `components/Basket.vue`')
+  expect(md).not.toContain('serveur.ts')
+  expect(md).not.toContain('hors outils')
+})
+
+test('rapport.md : un fichier marqué que git voit identique au départ (status et diff vides) est écarté, avec sa mention', async ($, on) => {
+  const w = world(on)
+  await finish($, w)
+  const md = w.disk['/Users/x/.claude/revo-flow/rapports/code-promo-panier.md']!
+  expect(md).toContain('*Absent : aucun fichier modifié pendant ce flow (1 fichier marqué par les outils mais identique au départ selon git, non listé).*')
+})
 
 test('rapport.md : pas de bouton tant que le flow n’a pas fini', async ($, on) => {
   const w = world(on)
@@ -572,8 +631,10 @@ test('rapportMarkdown : « En clair » juste après l\'en-tête, avant le plan',
 })
 
 test('rapportMarkdown : « Périmètre » après les fichiers modifiés, et « dont 1 hors plan » dans En clair', () => {
-  const md = rapportMarkdown({ ...BASE, horsPlan: [{ agent: 'promo-ui', fichiers: ['locales/fr.json'] }] })
-  expect(md).toContain('## Périmètre\n\nHors plan, touché quand même : locales/fr.json (agent promo-ui)\n')
+  const md = rapportMarkdown({ ...BASE, horsPlan: [{ agent: 'promo-ui', fichiers: ['README.md'] }] })
+  expect(md).toContain('## Périmètre\n\nHors plan, touché quand même : README.md (agent promo-ui)\n')
+  // Un fichier hors plan qui n'est plus dans la liste (remis à l'identique) n'est pas compté.
+  expect(rapportMarkdown({ ...BASE, horsPlan: [{ agent: 'promo-ui', fichiers: ['locales/fr.json'] }] })).toContain('Changé : 3 fichiers, 2 agents')
   expect(md.indexOf('## Périmètre')).toBeGreaterThan(md.indexOf('## Fichiers modifiés'))
   expect(md.indexOf('## Périmètre')).toBeLessThan(md.indexOf('## Vérification (porte)'))
   expect(md).toContain('3 fichiers (dont 1 hors plan)')
@@ -691,4 +752,77 @@ test('journal : garde { avertis, refus par famille } compte les appels signalés
   expect(gardeJournal(undefined)).toEqual({ avertis: 0, refus: { secrets: 0, destructif: 0, horsDepot: 0 } })
   expect(gardeJournal(DECLENCHEMENTS)).toEqual({ avertis: 2, refus: { secrets: 2, destructif: 0, horsDepot: 0 } })
   expect(gardeJournal([{ famille: 'hors-depot', motif: 'm', agent: 'a', refuse: true }, { famille: 'destructif', motif: 'm', agent: 'a', refuse: true }]).refus).toEqual({ secrets: 0, destructif: 1, horsDepot: 1 })
+})
+
+// ── Fichiers modifiés selon git (v3.11) : les marques des outils (ENTRIES : Basket.vue, promo.ts, README.md sous /r) confrontées à git ──
+
+const st = (x: string, y: string, p: string, from?: string): StatusEntry => ({ x, y, p, ...(from ? { from } : {}) })
+const gitDe = (statut: StatusEntry[], depart: string[] = []): EtatGit => ({ statut, depart: new Set(depart) })
+const TOUS = [st(' ', 'M', 'Basket.vue'), st(' ', 'M', 'promo.ts'), st(' ', 'M', 'README.md')]
+
+test('rapportMarkdown : un fichier changé hors des outils (commande, formateur) est listé dans son groupe et signalé dans En clair (C2)', () => {
+  const git = gitDe([...TOUS, st('?', '?', 'api/schema.generated.ts'), st(' ', 'M', 'lib/format.ts')])
+  const md = rapportMarkdown({ ...BASE, racine: '/r', git })
+  expect(md).toContain('**5 fichiers**\n')
+  expect(md).toContain('### hors outils (commande ou formateur) (2)\n\n- `api/schema.generated.ts`\n- `lib/format.ts`\n')
+  // Les groupes par agent restent ce qu'ils étaient ; le groupe hors outils vient après.
+  expect(md).toContain('### Front panier (1)\n\n- `components/Basket.vue` ×2 : champ code promo')
+  expect(md.indexOf('### hors outils')).toBeGreaterThan(md.indexOf('### orchestrateur'))
+  expect(md).toContain('Changé : 5 fichiers (dont 2 hors outils), 2 agents : Code promo panier')
+  expect(md).not.toContain('git indisponible')
+  expect(enClair({ ...BASE, racine: '/r', git })[0]).toBe('Changé : 5 fichiers (dont 2 hors outils), 2 agents : Code promo panier')
+  // Avec les fichiers hors plan : les deux comptes se suivent.
+  expect(enClair({ ...BASE, racine: '/r', git, horsPlan: [{ agent: 'promo-ui', fichiers: ['README.md'] }] })[0]).toContain('(dont 2 hors outils, 1 hors plan)')
+})
+
+test('rapportMarkdown : un fichier marqué mais identique au départ selon git n’est pas listé ni compté, une mention le dit (C3)', () => {
+  const git = gitDe([st(' ', 'M', 'Basket.vue'), st(' ', 'M', 'promo.ts')])
+  const md = rapportMarkdown({ ...BASE, racine: '/r', git })
+  expect(md).toContain('**2 fichiers** (1 fichier marqué par les outils mais identique au départ selon git, non listé)')
+  expect(md).not.toContain('README.md')
+  expect(md).toContain('Changé : 2 fichiers, 2 agents')
+  expect(md).not.toContain('### orchestrateur')
+  // Deux fichiers écartés : le pluriel s'accorde.
+  expect(rapportMarkdown({ ...BASE, racine: '/r', git: gitDe([st(' ', 'M', 'Basket.vue')]) })).toContain('(2 fichiers marqués par les outils mais identiques au départ selon git, non listés)')
+  // Tout est identique : la section le dit, avec la mention.
+  expect(rapportMarkdown({ ...BASE, racine: '/r', git: gitDe([]) })).toContain('*Absent : aucun fichier modifié pendant ce flow (3 fichiers marqués par les outils mais identiques au départ selon git, non listés).*')
+  // Déjà sale au départ et marqué : il reste listé.
+  expect(rapportMarkdown({ ...BASE, racine: '/r', git: gitDe([st(' ', 'M', 'Basket.vue'), st(' ', 'M', 'promo.ts')], ['README.md']) })).toContain('- `README.md` : doc')
+})
+
+test('rapportMarkdown : git absent ou en échec, la liste des outils comme avant, avec la mention (C4)', () => {
+  const md = rapportMarkdown({ ...BASE, racine: '/r', git: null })
+  expect(md).toContain('**3 fichiers** (liste des outils : git indisponible)')
+  expect(md).toContain('- `README.md` : doc')
+  expect(md).toContain('Changé : 3 fichiers, 2 agents')
+  // Pas de racine : git ne peut pas être comparé aux chemins des outils, même repli.
+  expect(rapportMarkdown({ ...BASE, git: gitDe([]) })).toContain('(liste des outils : git indisponible)')
+  // Pas de porte, donc pas de départ à comparer : la mention le dit.
+  expect(rapportMarkdown({ ...BASE, racine: '/r', git: 'sans-depart' })).toContain('**3 fichiers** (liste des outils : départ inconnu)')
+  // Rien de demandé à git : le rapport d'avant, sans mention.
+  const sans = rapportMarkdown({ ...BASE, racine: '/r' })
+  expect(sans).toContain('**3 fichiers**\n')
+  expect(sans).not.toContain('git indisponible')
+  expect(rapportMarkdown({ ...BASE, racine: '/r', entries: [], git: null })).toContain('*Absent : aucun fichier modifié pendant ce flow (liste des outils : git indisponible).*')
+})
+
+test('rapportMarkdown : une suppression et un renommage, vus par git', () => {
+  const git = gitDe([st(' ', 'D', 'promo.ts'), st('R', ' ', 'lib/nouveau.ts', 'lib/ancien.ts'), st(' ', 'D', 'lib/mort.ts'), st(' ', 'M', 'Basket.vue'), st(' ', 'M', 'README.md')])
+  const md = rapportMarkdown({ ...BASE, racine: '/r', git })
+  // Marqué puis supprimé : toujours listé, dit supprimé ; groupe de son agent.
+  expect(md).toContain('- `api/promo.ts` : mutation (supprimé) ⚠ conflit')
+  // Hors outils : le renommage garde un seul chemin (l'arrivée), la suppression se dit.
+  expect(md).toContain('- `lib/mort.ts` (supprimé)')
+  expect(md).toContain('- `lib/nouveau.ts` (renommé depuis `lib/ancien.ts`)')
+  expect(md).not.toContain('- `lib/ancien.ts`')
+  expect(md).toContain('Changé : 5 fichiers (dont 2 hors outils)')
+})
+
+test('fichiersRapport : les chemins marqués sont comparés à git relatifs à la racine, sans casse sous Windows ; hors dépôt écartés', () => {
+  const win: Entry[] = [{ path: 'C:\\Dev\\app\\src\\a.ts', rel: 'src/a.ts', reason: '', count: 1, at: NOW }, { path: 'D:\\x\\b.ts', rel: 'x/b.ts', reason: '', count: 1, at: NOW }]
+  const r = fichiersRapport({ entries: win, racine: 'c:\\dev\\app', git: gitDe([st(' ', 'M', 'src/a.ts')]) })
+  expect(r.fichiers.map(f => [f.rel, f.p, f.horsOutils])).toEqual([['src/a.ts', 'src/a.ts', false]])
+  expect(r.identiques).toBe(0)
+  const ecarte = fichiersRapport({ entries: win, racine: 'c:\\dev\\app', git: gitDe([]) })
+  expect(ecarte).toEqual({ fichiers: [], identiques: 1, indisponible: false })
 })

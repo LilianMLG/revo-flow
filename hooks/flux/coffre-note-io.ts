@@ -7,6 +7,7 @@ import { flowCost } from '../budget'
 import { coffreActif } from '../coffre'
 import { HUB_FLOWS, majHubFlows, nomNoteFlow, renduNoteFlow, type LigneHub, type NoteFlowDeclare, type NoteFlowEntree } from '../coffre-note'
 import { dayKey, euros, fmtDuration } from '../lib'
+import { fichiersDuFlow, mentionFichiers, type GitFlow, type MarqueFlow } from '../livraison'
 import type { Papercut } from '../papercut'
 import { masqueSecrets } from '../secrets'
 import { errText, relTo } from '../util'
@@ -23,6 +24,8 @@ export type CoffreNoteCx = CoffreCx & {
   gate(): Gate | undefined
   /** La racine du dépôt du flow ; undefined hors dépôt. */
   racineProjet(): Promise<string | undefined>
+  /** Ce que git disait à la fin du flow (relevé par finishFlow) ; null : git indisponible. Absent : la liste des outils, sans mention. */
+  etatGit?(flowId: string): Promise<GitFlow>
 }
 
 /** Les noms essayés au plus quand le disque a déjà le fichier que l'index ne connaissait pas. */
@@ -44,9 +47,21 @@ const lignePapercut = (p: Papercut): string => `${p.quoi} → ${p.obtenu}`
 /** Le chemin d'un fichier du flow relatif à la racine du dépôt (vide s'il est ailleurs) ; sans racine connue, son chemin court. */
 const relDe = (e: Entry, racine: string | undefined): string => (racine ? (relTo(racine, String(e?.path ?? '')) ?? '') : String(e?.rel ?? ''))
 
-/** Les fichiers du flow dans le dépôt, relatifs à sa racine ; ceux d'ailleurs (chemin absolu ou « .. ») sont écartés. */
-const fichiersDe = (entrees: Entry[], racine: string | undefined): string[] =>
-  entrees.map(e => relDe(e, racine).replace(/\\/g, '/')).filter(rel => rel !== '' && !/^(?:\.\.(?:\/|$)|\/|[A-Za-z]:)/.test(rel))
+/** Les marques des outils dans le dépôt, relatives à sa racine ; celles d'ailleurs (chemin absolu ou « .. ») sont écartées. */
+const marquesDe = (entrees: Entry[], racine: string | undefined): MarqueFlow[] =>
+  entrees.flatMap(e => {
+    const p = relDe(e, racine).replace(/\\/g, '/')
+    return p !== '' && !/^(?:\.\.(?:\/|$)|\/|[A-Za-z]:)/.test(p) ? [{ p, rel: p, count: 1 }] : []
+  })
+
+/** Les fichiers de la note de flow : la même liste que le rapport (git quand il répond), avec ceux hors outils et la mention. */
+async function fichiersNote(cx: CoffreNoteCx, flowId: string): Promise<Pick<NoteFlowEntree, 'fichiers' | 'horsOutils' | 'fichiersMention'>> {
+  const racine = await cx.racineProjet().catch(() => undefined)
+  // Sans racine, les marques ne sont pas des chemins du dépôt : git ne leur serait pas comparable.
+  const liste = fichiersDuFlow(marquesDe(await cx.entrees(), racine), racine ? await cx.etatGit?.(flowId) : undefined)
+  const mention = mentionFichiers(liste)
+  return { fichiers: liste.fichiers.map(f => f.p), horsOutils: liste.fichiers.filter(f => f.horsOutils).map(f => f.p), ...(mention ? { fichiersMention: mention } : {}) }
+}
 
 /** Les critères du plan et le verdict du vérificateur pour chacun (absent : non jugé). */
 function criteresDe(g: Gate | undefined): NonNullable<NoteFlowEntree['criteres']> {
@@ -57,13 +72,13 @@ function criteresDe(g: Gate | undefined): NonNullable<NoteFlowEntree['criteres']
 }
 
 /** Ce qui est lu avant d'attendre la porte : un flow suivant peut démarrer pendant et remettre ces états à zéro. */
-type Avant = { papercuts: string[]; fichiers: string[]; fiches: string[]; gate: Gate | undefined; notes: string[]; rapport: string | undefined }
+type Avant = Pick<NoteFlowEntree, 'fichiers' | 'horsOutils' | 'fichiersMention'> & { papercuts: string[]; fiches: string[]; gate: Gate | undefined; notes: string[]; rapport: string | undefined }
 
 async function avantPorte(cx: CoffreNoteCx, flow: Flow, notes: string[]): Promise<Avant> {
   const learned = cx.cache.learned
   return {
     papercuts: flowPapercutsOf(cx.papercuts, flow).map(lignePapercut),
-    fichiers: fichiersDe(await cx.entrees(), await cx.racineProjet().catch(() => undefined)),
+    ...(await fichiersNote(cx, flow.id)),
     fiches: learned.flowId === flow.id ? [...learned.features] : [],
     gate: cx.gate(),
     notes,
@@ -85,6 +100,8 @@ function entreeNote(flow: Flow, lead: Lead, avant: Avant, verif: VerifJournal | 
     duree: fmtDuration(fin - flow.startedAt),
     cout: euros(flowCost(flow, lead)),
     fichiers: avant.fichiers,
+    ...(avant.horsOutils?.length ? { horsOutils: avant.horsOutils } : {}),
+    ...(avant.fichiersMention ? { fichiersMention: avant.fichiersMention } : {}),
     papercuts: avant.papercuts,
     notesLues: avant.notes,
     rapport: avant.rapport,
