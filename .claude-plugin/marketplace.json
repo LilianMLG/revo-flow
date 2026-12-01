@@ -1,5 +1,6 @@
 {
   "name": "revo-flow",
+  "description": "revo-flow, a Claude Code mod: plan, sub-agents with live progress, and a verification gate before a flow is called done.",
   "owner": {
     "name": "Lilian Malinge"
   },
@@ -7,7 +8,6 @@
     {
       "name": "revo-flow",
       "source": "./",
-      "version": "3.11.0",
       "license": "MIT"
     }
   ]
