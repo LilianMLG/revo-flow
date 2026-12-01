@@ -475,12 +475,12 @@ const RERANK_MS = 5_000
  * La fiche que vise la demande (matchZone) : zone nette, celle de BM25 ; zone grise, celle que Haiku choisit parmi les candidates
  * (rerankPrompt, parseRerank) ; échec, délai dépassé ou « aucune » : pas de fiche. Jamais d'exception.
  */
-async function pickFeature(cx: CacheCx, graph: Graph, request: string): Promise<{ id: string; byHaiku: boolean } | undefined> {
+export async function pickFeature(cx: CacheCx, graph: Graph, request: string): Promise<{ id: string; byHaiku: boolean } | undefined> {
   try {
     const z = matchZone(graph, request)
     if (z.zone === 'nette' && z.id) return { id: z.id, byHaiku: false }
     if (z.zone !== 'grise' || !z.candidats.length) return undefined
-    const r = await cx.complete({ model: 'haiku', prompt: rerankPrompt(request, z.candidats), maxTokens: 60, timeoutMs: RERANK_MS })
+    const r = await cx.complete({ model: 'haiku', effort: 'low', prompt: rerankPrompt(request, z.candidats), maxTokens: 60, timeoutMs: RERANK_MS })
     const id = r.isAnswered ? parseRerank(r.text, z.candidats) : undefined
     return id && graph.features[id] ? { id, byHaiku: true } : undefined
   } catch (err) {

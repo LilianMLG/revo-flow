@@ -38,8 +38,12 @@ export type NoteFlowEntree = {
   duree?: string
   /** Déjà formaté : « 0,84 € ». */
   cout?: string
-  /** Les fichiers modifiés (git), relatifs à la racine du dépôt. */
+  /** Les fichiers modifiés (git quand il répond, sinon les marques des outils), relatifs à la racine du dépôt. */
   fichiers?: string[]
+  /** Ceux de `fichiers` que seul git a vus (commande shell, formateur) : marqués « hors outils ». */
+  horsOutils?: string[]
+  /** Une mention courte sous la liste : « liste des outils : git indisponible », ou les marqués écartés car identiques au départ. */
+  fichiersMention?: string
   /** Les papercuts signalés pendant le flow, une ligne chacun. */
   papercuts?: string[]
   /** Les notes du coffre servies au brief ou lues par lire. */
@@ -180,8 +184,9 @@ function frontmatter(e: NoteFlowEntree): string[] {
 /** Une section : son titre et ses points ; rien si elle est vide. */
 const section = (titre: string, points: string[]): string[] => si(points.length, [titre, '', ...points.map(p => '- ' + p), ''])
 
-function fichiersListes(f: unknown): string[] {
-  const l = [...new Set(lignes(f))]
+function fichiersListes(f: unknown, horsOutils: unknown): string[] {
+  const hors = new Set(lignes(horsOutils))
+  const l = [...new Set(lignes(f))].map(p => (hors.has(p) ? p + ' (hors outils)' : p))
   return [...l.slice(0, FICHIERS_MAX), ...si(l.length > FICHIERS_MAX, ['… et ' + (l.length - FICHIERS_MAX) + ' autres'])]
 }
 
@@ -204,7 +209,7 @@ function constate(e: NoteFlowEntree): string[] {
     ...notesConstatees(e.notesLues),
     ...si(ligne(e.rapport), ['Rapport du flow : `' + ligne(e.rapport).replace(/`/g, '') + '`']),
   ]
-  return [...section('## Constaté par revo-flow', points), ...section('### Fichiers modifiés', fichiersListes(e.fichiers)), ...section('### Papercuts signalés', lignes(e.papercuts))]
+  return [...section('## Constaté par revo-flow', points), ...section('### Fichiers modifiés', [...fichiersListes(e.fichiers, e.horsOutils), ...si(ligne(e.fichiersMention), ['*' + ligne(e.fichiersMention) + '*'])]), ...section('### Papercuts signalés', lignes(e.papercuts))]
 }
 
 /** Ce que l'orchestrateur a déclaré avec noter, présenté comme tel ; rien pour le filet. */

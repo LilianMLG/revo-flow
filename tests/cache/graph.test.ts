@@ -1,5 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
+import { pickFeature, type CacheCx } from '../../hooks/cache/flux'
+
 import {
   agentExtract,
   autoFiche,
@@ -1270,7 +1272,7 @@ test('learn (L14) : seuls les fichiers cités prennent le hash courant, les autr
   expect(r.resume).toBe('Relu en partie')
 })
 
-test('matchZone : nette, grise (candidats triés, sans brouillon), absente ; consigne et lecture du reranking', () => {
+test('matchZone : nette, grise (candidats triés, sans brouillon), absente ; consigne et lecture du reranking', async () => {
   const g0 = withFeatures()
   const nette = matchZone(g0, "les navettes J-1 ne s'affichent plus")
   expect(nette).toMatchObject({ zone: 'nette', id: 'complementary-products' })
@@ -1291,6 +1293,13 @@ test('matchZone : nette, grise (candidats triés, sans brouillon), absente ; con
   expect(grise.candidats[2]).toMatchObject({ id: 'complementary-products', score: 0 })
   expect(grise.candidats.find(c => c.id === 'panier')).toMatchObject({ titre: 'Panier', alias: ['cart', 'basket'] })
   expect(matchRequest(g, 'le panier')).toBeUndefined()
+
+  // Le rerank est une tâche annexe bon marché : Haiku, effort low
+  const demandes: Record<string, unknown>[] = []
+  const cx = { complete: async (init: Record<string, unknown>) => (demandes.push(init), { isAnswered: true, text: 'panier' }), avale: () => () => undefined } as unknown as CacheCx
+  expect(await pickFeature(cx, g, 'le panier')).toEqual({ id: 'panier', byHaiku: true })
+  expect(demandes).toHaveLength(1)
+  expect(demandes[0]).toMatchObject({ model: 'haiku', effort: 'low', maxTokens: 60 })
 
   const prompt = rerankPrompt('le panier et les navettes', grise.candidats)
   expect(prompt).toContain('Demande : « le panier et les navettes »')

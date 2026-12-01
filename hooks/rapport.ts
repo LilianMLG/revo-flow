@@ -5,6 +5,8 @@ import type { CoffreBilan, CoffreRaison } from '../types/coffre'
 import { BUDGET_HONNETETE, type BudgetJournal } from './budget'
 import { MODELS, ecartAgentText, euros, fmt, fmtDuration, modelLabel, total } from './lib'
 import { papercutRapport, type Papercut } from './papercut'
+import { fichiersDuFlow, mentionFichiers, type FichierFlow, type FichiersFlow, type GitFlow } from './livraison'
+import { relTo } from './util'
 import { dureeText } from './verif/report'
 
 /** Ce que la porte a vu : le dernier résultat (commandes, erreurs) et les décisions de l'utilisateur. */
@@ -40,6 +42,13 @@ export type RapportInput = {
   budget?: BudgetJournal
   /** La racine du dépôt : les fichiers modifiés qui n'y sont pas (scratchpad, worktree) ne sont pas listés. Absente : seuls les chemins de scratchpad sont écartés. */
   racine?: string
+  /**
+   * Ce que git dit à la fin du flow (statut) et au lancement (v3.11) : les fichiers modifiés viennent alors de git, ceux des outils
+   * que git voit identiques au départ sont écartés, ceux que git voit sans outil sont listés « hors outils ». `null` : git n'a pas pu
+   * répondre, la liste des outils avec une mention ; `'sans-depart'` : pas de porte, mention « départ inconnu » ; absent : la liste des outils
+   * telle quelle. Sans racine, git est ignoré (`null`).
+   */
+  git?: GitFlow
   /** Les papercuts signalés pendant ce flow (v3.7) ; absent ou vide : la section dit qu'il n'y en a pas. */
   papercuts?: Papercut[]
   /** Les appels d'outils et les échecs de chaque sous-agent (v3.7) ; absent : pas de tableau. */
@@ -75,10 +84,24 @@ function dansDepot(path: string, racine: string | undefined): boolean {
   return (win ? p.toLowerCase() : p).startsWith(`${win ? r.toLowerCase() : r}/`)
 }
 
-/** « Changé : » le nombre de fichiers (dont ceux hors plan) et d'agents, et le titre du flow. */
-function changeLine(flow: Flow, entries: readonly Entry[], horsPlan: RapportInput['horsPlan']): string {
+/**
+ * Les fichiers modifiés du rapport : les marques des outils dans le dépôt, confrontées à git quand il a répondu (fichiersDuFlow).
+ * Un chemin marqué est comparé à git relatif à la racine ; sans racine, git ne peut pas être lu : liste des outils.
+ */
+export function fichiersRapport(input: Pick<RapportInput, 'entries' | 'racine' | 'git'>): FichiersFlow {
+  const { racine } = input
+  const marques = input.entries
+    .filter(e => dansDepot(e.path, racine))
+    .map(({ path, at, ...e }) => ({ ...e, p: (racine && relTo(racine, path)) || path }))
+  return fichiersDuFlow(marques, racine || !input.git || typeof input.git === 'string' ? input.git : null)
+}
+
+/** « Changé : » le nombre de fichiers (dont ceux hors outils et hors plan) et d'agents, et le titre du flow. */
+function changeLine(flow: Flow, liste: FichiersFlow, horsPlan: RapportInput['horsPlan']): string {
   const hors = new Set((horsPlan ?? []).flatMap(h => h.fichiers)).size
-  const fichiers = `${plural(entries.length, 'fichier', 'fichiers')}${hors ? ` (dont ${hors} hors plan)` : ''}`
+  const horsOutils = liste.fichiers.filter(f => f.horsOutils).length
+  const dont = [horsOutils ? `${horsOutils} hors outils` : '', hors ? `${hors} hors plan` : ''].filter(Boolean).join(', ')
+  const fichiers = `${plural(liste.fichiers.length, 'fichier', 'fichiers')}${dont ? ` (dont ${dont})` : ''}`
   return `Changé : ${fichiers}, ${plural(flow.agents.length, 'agent', 'agents')} : ${flow.title}`
 }
 
@@ -143,8 +166,7 @@ function nonVerifieLine(input: RapportInput): string {
 
 /** « En clair » : trois lignes au plus, par gabarit : ce qui a changé, ce qui est vérifié, ce qui ne l'est pas. */
 export function enClair(input: RapportInput): string[] {
-  const entries = input.entries.filter(e => dansDepot(e.path, input.racine))
-  return [changeLine(input.flow, entries, input.horsPlan), verifieLine(input), nonVerifieLine(input)]
+  return [changeLine(input.flow, fichiersRapport(input), input.horsPlan), verifieLine(input), nonVerifieLine(input)]
 }
 
 /** 0. La section « En clair » : les trois lignes de enClair, une par ligne dans le rendu. */
@@ -177,19 +199,27 @@ function planSection(flow: Flow): string[] {
   return out
 }
 
-/** 2. Les fichiers modifiés, groupés par agent (le champ `by`, « lead » sans auteur). */
-function filesSection(flow: Flow, entries: readonly Entry[], ecartes = 0): string[] {
+/** Le groupe des fichiers que git voit changés sans qu'aucun outil les ait marqués. */
+const GROUPE_HORS_OUTILS = 'hors outils (commande ou formateur)'
+
+/** Une ligne de fichier : son compte et sa raison (outils), renommé ou supprimé (git), conflit entre agents. */
+function ligneFichier(f: FichierFlow): string {
+  const git = [f.depuis ? `renommé depuis \`${f.depuis}\`` : '', f.supprime ? 'supprimé' : ''].filter(Boolean)
+  return `- \`${f.rel}\`${f.count > 1 ? ` ×${f.count}` : ''}${f.reason ? ` : ${f.reason}` : ''}${git.length ? ` (${git.join(', ')})` : ''}${f.conflict?.length ? ' ⚠ conflit' : ''}`
+}
+
+/** 2. Les fichiers modifiés, groupés par agent (le champ `by`, « lead » sans auteur), puis ceux que seul git a vus (hors outils). */
+function filesSection(flow: Flow, liste: FichiersFlow, ecartes = 0): string[] {
   const out = ['## Fichiers modifiés', '']
-  if (!entries.length) return [...out, `${ABSENT}aucun fichier modifié pendant ce flow.*`, ...(ecartes ? [`*${plural(ecartes, 'fichier hors du dépôt non listé', 'fichiers hors du dépôt non listés')}.*`] : []), '']
-  const nameOf = (by: string | undefined) => (!by || by === 'lead' ? 'orchestrateur' : (flow.agents.find(a => a.key === by)?.name ?? by))
-  const groups = new Map<string, Entry[]>()
-  for (const e of entries) groups.set(nameOf(e.by), [...(groups.get(nameOf(e.by)) ?? []), e])
-  out.push(`**${plural(entries.length, 'fichier', 'fichiers')}**`, '')
-  for (const [name, list] of groups) {
-    out.push(`### ${name} (${list.length})`, '')
-    out.push(...list.map(e => `- \`${e.rel}\`${e.count > 1 ? ` ×${e.count}` : ''}${e.reason ? ` : ${e.reason}` : ''}${e.conflict?.length ? ' ⚠ conflit' : ''}`), '')
-  }
-  if (ecartes) out.push(`*${plural(ecartes, 'fichier hors du dépôt non listé', 'fichiers hors du dépôt non listés')}.*`, '')
+  const mention = mentionFichiers(liste)
+  const horsDepot = ecartes ? `*${plural(ecartes, 'fichier hors du dépôt non listé', 'fichiers hors du dépôt non listés')}.*` : ''
+  if (!liste.fichiers.length) return [...out, `${ABSENT}aucun fichier modifié pendant ce flow${mention ? ` (${mention})` : ''}.*`, ...(horsDepot ? [horsDepot] : []), '']
+  const nameOf = (f: FichierFlow) => (f.horsOutils ? GROUPE_HORS_OUTILS : !f.by || f.by === 'lead' ? 'orchestrateur' : (flow.agents.find(a => a.key === f.by)?.name ?? f.by))
+  const groups = new Map<string, FichierFlow[]>()
+  for (const f of liste.fichiers) groups.set(nameOf(f), [...(groups.get(nameOf(f)) ?? []), f])
+  out.push(`**${plural(liste.fichiers.length, 'fichier', 'fichiers')}**${mention ? ` (${mention})` : ''}`, '')
+  for (const [name, list] of groups) out.push(`### ${name} (${list.length})`, '', ...list.map(ligneFichier), '')
+  if (horsDepot) out.push(horsDepot, '')
   return out
 }
 
@@ -380,8 +410,7 @@ function costSection(flow: Flow, lead: Lead, date: string | undefined, cache: Ca
 /** Le rapport de flow en markdown : « En clair » en tête puis six sections, chacune dite absente en une ligne quand elle n'a rien à montrer. */
 export function rapportMarkdown(input: RapportInput): string {
   const { flow, lead, verif, porte, criteres, verdicts, cache, date, web, mobile, archi, horsPlan, budget } = input
-  const entries = input.entries.filter(e => dansDepot(e.path, input.racine))
-  const ecartes = input.entries.length - entries.length
+  const ecartes = input.entries.filter(e => !dansDepot(e.path, input.racine)).length
   const where = [flow.project, flow.branch].filter(Boolean).join(' · ')
   const head = [`# Rapport : ${flow.title}`, '']
   if (where) head.push(`**Projet** : ${where}  `)
@@ -390,7 +419,7 @@ export function rapportMarkdown(input: RapportInput): string {
     ...head,
     ...enClairSection(input),
     ...planSection(flow),
-    ...filesSection(flow, entries, ecartes),
+    ...filesSection(flow, fichiersRapport(input), ecartes),
     ...perimetreSection(horsPlan),
     ...gardeSection(flow.garde),
     ...gateSection(verif, porte),

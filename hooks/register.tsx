@@ -11,7 +11,9 @@ import type { AgentDef, CatalogueIo } from '../types/agents'
 import type { VerifJournal, VerifMode, VerifView } from '../types/verif'
 import { computeStats, tokensOf } from './cache/graph'
 import { catalogue, catalogueBrief, trouveAgent } from './agents/catalogue'
-import { buildMechanical, loadGraph, normalizePath, resolveProject, type Io } from './cache/store'
+import { buildMechanical, loadGraph, normalizePath, parseStatus, resolveProject, type Io } from './cache/store'
+import type { GitFlow } from './livraison'
+import { fichiersRapport } from './rapport'
 import {
   BUILDER,
   INDEXER,
@@ -816,11 +818,15 @@ async function noteStopSauteIn($: $) {
 async function finishFlow($: $) {
   const flow = await read($, flowA)
   if (!flow || flow.phase === 'done') return
+  const gitP = lireGitFin($, flow.id)
+  gitFin = { flowId: flow.id, etat: gitP }
   const now = await $.clock.now()
   await setFlow($, f => ({ ...f, phase: 'done', endedAt: now }))
   const lead = await read($, leadA)
   const cost = lead.costUsd + flow.agents.reduce((sum, a) => sum + a.costUsd, 0)
-  const files = (await read($, entries)).length
+  // Les fichiers du flow comptés comme le rapport : selon git quand il répond, sinon les marques des outils.
+  const racine = await projectRoot($).catch(() => undefined)
+  const files = fichiersRapport({ entries: await read($, entries), ...(racine ? { racine } : {}), git: await gitP }).fichiers.length
   // Le serveur de dev de la preuve web s'arrête avec le flow, avant le journal (verifJournal) et le rapport : ils le disent arrêté,
   // captures comprises.
   await stopProofs(porteCx($), gate?.flowId === flow.id ? gate : undefined)
@@ -863,6 +869,30 @@ async function finishFlow($: $) {
       if (line) $.ui.toast(`revo-flow · « ${flow.title} » : ${line}`)
     })
     .catch(avale('fin.verification'))
+}
+
+/**
+ * Ce que git voit maintenant dans le dépôt du flow (git status, et git diff --name-only depuis le commit de départ : un commit fait
+ * pendant le flow vide le status), avec ce qu'il voyait au lancement (la porte). 'sans-depart' : pas de porte pour ce flow (pas de
+ * départ connu) ; null : git absent, hors dépôt, sortie coupée ou commande en échec. Le rapport garde alors la liste des outils.
+ */
+async function lireGitFin($: $, flowId: string): Promise<GitFlow> {
+  const g = gate?.flowId === flowId ? gate : undefined
+  if (!g) return 'sans-depart'
+  try {
+    const cwd = g.ref.racine
+    const r = await $.process.run(['git', '-c', 'core.quotepath=false', 'status', '--porcelain', '-z', '--untracked-files=all'], { cwd, timeoutMs: 15_000 })
+    if (r.exitCode !== 0 || r.isStdoutTruncated) return null
+    const commits = g.commit ? await $.process.run(['git', '-c', 'core.quotepath=false', 'diff', '--name-only', '-z', g.commit, 'HEAD'], { cwd, timeoutMs: 15_000 }) : undefined
+    return {
+      statut: parseStatus(r.stdout),
+      depart: g.departComplet,
+      ...(commits?.exitCode === 0 && !commits.isStdoutTruncated ? { commits: new Set(commits.stdout.split('\0').filter(Boolean).map(normalizePath)) } : {}),
+    }
+  } catch (err) {
+    avale('process.git')(err)
+    return null
+  }
 }
 
 /** « arrêté », ou « arrêté (budget) » quand le plafond du budget l'a arrêté. */
@@ -1006,6 +1036,8 @@ async function registerIndexer($: $) {
 // ── Vérification du flow (v2, docs/rd-v2/conception.md) ──────────────────
 
 let gate: Gate | undefined
+/** Ce que git voyait à la fin du flow (relevé au début de finishFlow, avant que la porte ne lance ses commandes) : les fichiers modifiés du rapport et de la note de flow. */
+let gitFin: { flowId: string; etat: Promise<GitFlow> } | undefined
 /** Les sous-agents vérificateurs (revo-flow:verifier) : leur Bash est filtré, leur réponse donne les verdicts. */
 const verifierAgents = new Set<string>()
 /** Les vérificateurs lancés qui n'ont pas encore rendu leur réponse : tant qu'il y en a un, le flow ne se clôt pas. */
@@ -1105,6 +1137,7 @@ function fluxCx($: $): PorteCx & CommandeCx & LivraisonCx & JournalCx & Papercut
     store: { get: key => $.store.get(key), set: (key, value) => $.store.set(key, value), delete: key => $.store.delete(key), keys: () => $.store.keys() },
     home: () => ioOf($).home(),
     racineProjet: () => projectRoot($),
+    etatGit: async flowId => (gitFin?.flowId === flowId ? await gitFin.etat : null),
     leadModel: async () => (await read($, leadA)).modelId,
     sessionModel: () => $.session.model(),
     lireFlowCache: () => read($, flowCacheA),
