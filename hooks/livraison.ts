@@ -107,8 +107,13 @@ export function fichiersDeLivraison(marques: string[], statut: StatusEntry[], de
 export type EtatGit = {
   statut: StatusEntry[]
   depart: Set<string>
-  /** Les chemins changés entre le commit de départ et HEAD (git diff --name-only) : un commit fait pendant le flow vide git status. Absent : non relevé. */
+  /**
+   * Les chemins changés par les commits du flow (git log --no-merges --first-parent --since=<début du flow> depuis le commit de départ) :
+   * un commit fait pendant le flow vide git status ; ceux qu'un pull ou un merge apporte n'en sont pas. Absent : non relevé.
+   */
   commits?: Set<string>
+  /** Parmi les fichiers marqués, ceux que git suit (git ls-files) : un marqué non suivi (ignoré) n'est jamais dit identique au départ. Absent : non relevé. */
+  suivis?: Set<string>
 }
 
 /** L'état git du rapport : relevé ; `null` : git n'a pas pu répondre ; `'sans-depart'` : pas de porte, donc pas d'état au lancement à comparer. */
@@ -136,6 +141,26 @@ const renommagesDe = (statut: StatusEntry[]): Map<string, string> =>
 /** Les chemins que git voit supprimés (de l'index ou du disque). */
 const supprimesDe = (statut: StatusEntry[]): Set<string> => new Set(statut.filter(e => e.x === 'D' || e.y === 'D').map(e => e.p))
 
+/** Un marqué que git ne suit pas, quand le relevé des suivis existe. */
+const nonSuivi = (git: EtatGit, p: string): boolean => git.suivis !== undefined && !git.suivis.has(p)
+
+/** Les chemins de git sous le préfixe du projet (git rev-parse --show-prefix), rendus relatifs à lui ; les autres sont écartés. */
+export function sousLePrefixe(chemins: Iterable<string>, prefixe: string): Set<string> {
+  const tous = [...chemins]
+  return new Set(prefixe ? tous.filter(p => p.startsWith(prefixe)).map(p => p.slice(prefixe.length)) : tous)
+}
+
+/**
+ * L'état git vu depuis un projet qui est un sous-dossier du dépôt : git status et git log donnent leurs chemins depuis la racine du
+ * dépôt, les marques des outils et git ls-files depuis celle du projet. Sans préfixe, l'état tel quel.
+ */
+export function etatSousLePrefixe(git: EtatGit, prefixe: string): EtatGit {
+  if (!prefixe) return git
+  const rel = (p: string) => p.slice(prefixe.length)
+  const statut = git.statut.filter(e => e.p.startsWith(prefixe)).map(e => ({ ...e, p: rel(e.p), ...(e.from?.startsWith(prefixe) ? { from: rel(e.from) } : {}) }))
+  return { ...git, statut, depart: sousLePrefixe(git.depart, prefixe), ...(git.commits ? { commits: sousLePrefixe(git.commits, prefixe) } : {}) }
+}
+
 /** Le statut, complété des chemins changés par des commits depuis le départ que git status ne voit plus (comme des modifications). */
 function avecCommits(git: EtatGit): StatusEntry[] {
   const vus = cheminsChanges(git.statut)
@@ -159,8 +184,9 @@ export function fichiersDuFlow(marques: MarqueFlow[], git: GitFlow | undefined):
   const sources = new Set(renommes.values())
   const supprimes = supprimesDe(statut)
   const detail = (f: FichierFlow): FichierFlow => ({ ...f, ...(supprimes.has(f.p) ? { supprime: true } : {}), ...(renommes.has(f.p) ? { depuis: renommes.get(f.p)! } : {}) })
-  // Un fichier déjà sale au départ et marqué reste listé : git ne dit pas s'il est revenu à ce qu'il était au départ.
-  const gardes = marques.filter(m => vus.has(m.p) || git.depart.has(m.p))
+  // Un fichier déjà sale au départ et marqué reste listé : git ne dit pas s'il est revenu à ce qu'il était au départ. Un marqué que
+  // git ne suit pas (ignoré, absent du status) reste listé aussi : git ne peut pas dire qu'il est identique.
+  const gardes = marques.filter(m => vus.has(m.p) || git.depart.has(m.p) || nonSuivi(git, m.p))
   const hors = horsOutils.filter(p => !sources.has(p)).map(p => ({ p, rel: p, count: 0, horsOutils: true }))
   return { fichiers: [...gardes.map(m => ({ ...m, horsOutils: false })), ...hors].map(detail), identiques: marques.length - gardes.length, indisponible: false }
 }

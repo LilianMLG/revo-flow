@@ -24,8 +24,10 @@ import {
   etatCli,
   finLivraison,
   fichiersDeLivraison,
+  etatSousLePrefixe,
   fichiersDuFlow,
   mentionFichiers,
+  sousLePrefixe,
   forgeDe,
   hoteDuRemote,
   hotesGh,
@@ -345,5 +347,27 @@ describe('fichiersDuFlow (fichiers modifiés du rapport, calculés par git)', ()
     expect(hors.fichiers.map(f => [f.p, f.horsOutils])).toEqual([['gen.ts', true]])
     // Diff non relevé : seul git status décide, comme avant.
     expect(fichiersDuFlow([m('a.ts')], { statut: [], depart: new Set() }).fichiers).toEqual([])
+  })
+
+  test('un marqué que git ne suit pas (ignoré : .env.local, dist/) reste listé, jamais dit identique ; suivi et inchangé, il est écarté', () => {
+    const git = { statut: [], depart: new Set<string>(), suivis: new Set(['suivi.ts']) }
+    const r = fichiersDuFlow([m('.env.local'), m('suivi.ts')], git)
+    expect(r.fichiers.map(f => [f.p, f.horsOutils])).toEqual([['.env.local', false]])
+    expect(r.identiques).toBe(1)
+  })
+
+  test('projet dans un sous-dossier du dépôt : les chemins de git sont ramenés au projet, ceux d’ailleurs écartés', () => {
+    expect([...sousLePrefixe(['front/a.ts', 'back/b.ts'], 'front/')]).toEqual(['a.ts'])
+    expect([...sousLePrefixe(['a.ts'], '')]).toEqual(['a.ts'])
+    const git = etatSousLePrefixe({ statut: [st(' ', 'M', 'front/a.ts'), st(' ', 'M', 'back/b.ts'), st('R', ' ', 'front/c.ts', 'front/vieux.ts')], depart: new Set(['front/sale.ts', 'back/x.ts']), commits: new Set(['front/d.ts', 'back/e.ts']) }, 'front/')
+    expect(git.statut.map(e => [e.p, e.from])).toEqual([['a.ts', undefined], ['c.ts', 'vieux.ts']])
+    expect([...git.depart]).toEqual(['sale.ts'])
+    expect([...(git.commits ?? [])]).toEqual(['d.ts'])
+    const r = fichiersDuFlow([m('a.ts')], git)
+    expect(r.fichiers.map(f => [f.p, f.horsOutils])).toEqual([['a.ts', false], ['c.ts', true], ['d.ts', true]])
+    expect(r.identiques).toBe(0)
+    // Sans préfixe : l'état tel quel.
+    const brut = { statut: [st(' ', 'M', 'a.ts')], depart: new Set<string>() }
+    expect(etatSousLePrefixe(brut, '')).toBe(brut)
   })
 })

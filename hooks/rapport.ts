@@ -98,7 +98,9 @@ export function fichiersRapport(input: Pick<RapportInput, 'entries' | 'racine' |
 
 /** « Changé : » le nombre de fichiers (dont ceux hors outils et hors plan) et d'agents, et le titre du flow. */
 function changeLine(flow: Flow, liste: FichiersFlow, horsPlan: RapportInput['horsPlan']): string {
-  const hors = new Set((horsPlan ?? []).flatMap(h => h.fichiers)).size
+  // Hors plan : seuls les fichiers encore dans la liste (un fichier remis à l'identique n'est plus un changement).
+  const dansListe = new Set(liste.fichiers.flatMap(f => [f.p, f.rel]))
+  const hors = [...new Set((horsPlan ?? []).flatMap(h => h.fichiers))].filter(p => dansListe.has(p)).length
   const horsOutils = liste.fichiers.filter(f => f.horsOutils).length
   const dont = [horsOutils ? `${horsOutils} hors outils` : '', hors ? `${hors} hors plan` : ''].filter(Boolean).join(', ')
   const fichiers = `${plural(liste.fichiers.length, 'fichier', 'fichiers')}${dont ? ` (dont ${dont})` : ''}`

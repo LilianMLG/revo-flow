@@ -184,6 +184,14 @@ function frontmatter(e: NoteFlowEntree): string[] {
 /** Une section : son titre et ses points ; rien si elle est vide. */
 const section = (titre: string, points: string[]): string[] => si(points.length, [titre, '', ...points.map(p => '- ' + p), ''])
 
+/** « ### Fichiers modifiés » : la liste, puis la mention sur une ligne à part (pas un fichier de la liste) ; la mention seule garde le titre. */
+function fichiersSection(e: NoteFlowEntree): string[] {
+  const mention = ligne(e.fichiersMention)
+  const liste = section('### Fichiers modifiés', fichiersListes(e.fichiers, e.horsOutils))
+  if (!mention) return liste
+  return [...(liste.length ? liste : ['### Fichiers modifiés', '']), '*' + mention + '*', '']
+}
+
 function fichiersListes(f: unknown, horsOutils: unknown): string[] {
   const hors = new Set(lignes(horsOutils))
   const l = [...new Set(lignes(f))].map(p => (hors.has(p) ? p + ' (hors outils)' : p))
@@ -209,7 +217,7 @@ function constate(e: NoteFlowEntree): string[] {
     ...notesConstatees(e.notesLues),
     ...si(ligne(e.rapport), ['Rapport du flow : `' + ligne(e.rapport).replace(/`/g, '') + '`']),
   ]
-  return [...section('## Constaté par revo-flow', points), ...section('### Fichiers modifiés', [...fichiersListes(e.fichiers, e.horsOutils), ...si(ligne(e.fichiersMention), ['*' + ligne(e.fichiersMention) + '*'])]), ...section('### Papercuts signalés', lignes(e.papercuts))]
+  return [...section('## Constaté par revo-flow', points), ...fichiersSection(e), ...section('### Papercuts signalés', lignes(e.papercuts))]
 }
 
 /** Ce que l'orchestrateur a déclaré avec noter, présenté comme tel ; rien pour le filet. */

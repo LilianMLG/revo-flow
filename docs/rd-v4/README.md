@@ -354,7 +354,7 @@ Uber Engineering, « How Uber Evals 1 Million Agent Skill Invocations a Month »
 
 ### Ce qui s'ajoute hors de l'étude
 
-- **Rapport calculé par git** : « Fichiers modifiés » du rapport et de la note de flow viennent de `git status` comparé au départ relevé par la porte (`departComplet`). Groupes par agent, puis « hors outils (commande ou formateur) » ; les fichiers revenus identiques au départ sont écartés et comptés ; « En clair » compte la liste git. Repli sur la liste des outils (« liste des outils : git indisponible ») sans git, sans racine ou sans porte. `git status` est lu une fois au début de `finishFlow`.
+- **Rapport calculé par git** : « Fichiers modifiés » du rapport et de la note de flow viennent de `git status` comparé au départ relevé par la porte (`departComplet`). Groupes par agent, puis « hors outils (commande ou formateur) » ; les fichiers revenus identiques au départ sont écartés et comptés ; « En clair » compte la liste git. Repli sur la liste des outils : « git indisponible » sans git ou sans racine, « départ inconnu » sans porte ou après un rechargement du mod (porte restaurée, départ perdu). `git status`, `git log --no-merges --first-parent --since=<début>` depuis le commit de départ (les commits du flow, pas ceux d'un pull), `git ls-files` sur les fichiers marqués (un ignoré n'est jamais dit identique) et `git rev-parse --show-prefix` (projet dans un sous-dossier) sont lus une fois au début de `finishFlow`.
 - **Effort low pour les tâches annexes** : le rerank du cache (Haiku) part avec l'effort `low` (`$.model.complete` accepte `effort`) ; la consigne de l'orchestrateur le demande pour l'éclaireur Explore et les agents de pure recherche ou de résumé.
 
 ### Décisions

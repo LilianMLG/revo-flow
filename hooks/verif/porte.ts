@@ -1009,6 +1009,7 @@ export async function restoreVerif(cx: PorteCx) {
     commit: saved.commit,
     saleAuDepart: new Set(),
     departComplet: new Set(),
+    departInconnu: true,
     seq: 0,
     blocks: saved.blocks,
     encore: 0,
