@@ -230,55 +230,255 @@ function estConfirmee(m: string[], argv: string[]): boolean {
   return m.slice(i, m.length - apres.length).every(f => f !== '' && !f.startsWith('-'))
 }
 
+// ── Lectures permises au vérificateur (v3.14 : une table de règles par programme) ──
+
+/** La règle d'un lecteur : ses arguments (sans le programme) en font-ils une lecture ? */
+type Regle = (args: string[]) => boolean
+const toujours: Regle = () => true
+const aucune = (re: RegExp): Regle => args => !args.some(a => re.test(a))
+
 /** Les sous-commandes git qui ne font que lire. checkout, reset, restore, stash, clean… n'y sont pas. */
-const GIT_LECTURES = new Set(['diff', 'show', 'log', 'status', 'blame', 'ls-files', 'ls-tree', 'grep', 'merge-base'])
-/** Les commandes de lecture permises telles quelles (sans chemin : un « ./cat » du dépôt serait un script arbitraire). */
-const LECTURES = new Set(['cat', 'ls', 'head', 'tail', 'grep', 'wc', 'pwd'])
+const GIT_LECTURES = ['diff', 'show', 'log', 'status', 'blame', 'ls-files', 'ls-tree', 'merge-base']
+/** --output écrit un fichier, --ext-diff lance un programme externe, --open-files-in-pager ouvre un éditeur. */
+const GIT_ECRIT = /^--(output|ext-diff|open-files-in-pager)/
+/** git branch ne lit qu'avec ces options et sans nom (un nom crée une branche). */
+const BRANCHE_LECTURE = new Set(['--show-current', '-a', '--all', '--list', '-r', '--remotes', '-v', '-vv', '--verbose'])
+const GIT_SOUS = new Map<string, Regle>([
+  ...GIT_LECTURES.map((s): [string, Regle] => [s, aucune(GIT_ECRIT)]),
+  // git grep -O ouvre les fichiers trouvés dans un éditeur.
+  ['grep', aucune(/^--(output|ext-diff|open-files-in-pager)|^-[A-Za-z]*O/)],
+  ['rev-parse', toujours],
+  ['branch', args => args.every(a => BRANCHE_LECTURE.has(a))],
+  ['worktree', args => args[0] === 'list' && args.slice(1).every(a => a.startsWith('-'))],
+])
+
+/** L'indice de la sous-commande git, après --no-pager et -C <dossier>. */
+function debutGit(args: string[]): number {
+  let i = 0
+  while (args[i] === '--no-pager' || args[i] === '-C') i += args[i] === '-C' ? 2 : 1
+  return i
+}
+
+function gitLecture(args: string[]): boolean {
+  const i = debutGit(args)
+  return GIT_SOUS.get(args[i] ?? '')?.(args.slice(i + 1)) ?? false
+}
+
 /** Un script sed qui n'imprime que des lignes : adresses (numéro, $, /motif/), plage facultative, puis p. Ni w, ni e. */
 const SED_SCRIPT = /^(\d+|\$|\/[^/]*\/)(,(\d+|\$|\/[^/]*\/|[+~]\d+))?p$/
+/** -n, -E, -r et leurs formes longues ; tout le reste est refusé (-i, -e, -f, --in-place…). */
+const SED_OPTION = /^-[nEr]+$|^--(quiet|silent)$/
+const SED_MUET = /^-[Er]*n|^--(quiet|silent)$/
+
+/** sed -n et un seul script d'impression : rien n'est imprimé hors du script, rien n'est écrit. */
+function sedLecture(args: string[]): boolean {
+  const opts = args.filter(a => a.startsWith('-'))
+  const autres = args.filter(a => !a.startsWith('-'))
+  return opts.every(o => SED_OPTION.test(o)) && opts.some(o => SED_MUET.test(o)) && SED_SCRIPT.test(autres[0] ?? '')
+}
+
+/** find : ni action qui lance un programme ou supprime, ni sortie dans un fichier. */
+const FIND_ECRIT = /^-(exec|execdir|ok|okdir|delete|fprint0?|fprintf|fls)$/
+
+/** jq lit toujours ; un programme lu par -f doit venir du dépôt. */
+function jqLecture(args: string[]): boolean {
+  const i = args.findIndex(a => a === '-f' || a === '--from-file')
+  return i < 0 || cheminDuDepot(args[i + 1] ?? '..')
+}
+
+/** Les commandes gh qui ne font que lire, groupe et sous-commande. */
+const GH_LECTURES = new Set(['pr view', 'pr list', 'pr diff', 'pr checks', 'issue view', 'issue list', 'run view', 'run list'])
+/** --web ouvre le navigateur, --watch ne rend jamais la main. */
+const GH_ECRIT = /^(--web|-w|--watch)(=|$)/
+/** gh api : un champ (-f, -F, --field, --raw-field) ou un corps (--input) fait une écriture ; une méthode forcée par en-tête aussi. */
+const GH_CHAMP = /^(-f|-F|--field|--raw-field|--input)(=|$)|^-[fF]\S|method-override/i
+
+/** Les méthodes demandées à gh api : -X GET, -XGET, --method GET, --method=GET. */
+function methodesGh(args: string[]): string[] {
+  const out: string[] = []
+  args.forEach((a, i) => {
+    const m = /^(?:-X|--method=?)(.*)$/.exec(a)
+    if (m) out.push(m[1] || args[i + 1] || '')
+  })
+  return out
+}
+
+/** gh api en lecture : sans champ ni corps, et en GET seulement. */
+function ghApiLecture(args: string[]): boolean {
+  if (args.some(a => GH_CHAMP.test(a))) return false
+  return methodesGh(args).every(m => m.toUpperCase() === 'GET')
+}
+
+function ghLecture(args: string[]): boolean {
+  if (args[0] === 'api') return ghApiLecture(args.slice(1))
+  return GH_LECTURES.has(`${args[0]} ${args[1]}`) && aucune(GH_ECRIT)(args)
+}
+
+/** Les lecteurs (sans chemin : un « ./cat » du dépôt serait un script arbitraire) et la règle de leurs arguments. */
+const LECTEURS = new Map<string, Regle>([
+  ...['cat', 'ls', 'head', 'grep', 'wc', 'pwd', 'diff', 'cmp', 'stat', 'cut', 'tr'].map((p): [string, Regle] => [p, toujours]),
+  ['tail', aucune(/^-[a-zA-Z]*[fF]|^--follow/)],
+  ['sed', sedLecture],
+  ['git', gitLecture],
+  ['gh', ghLecture],
+  // rg n'écrit jamais ; --pre lance un programme sur chaque fichier.
+  ['rg', aucune(/^--pre(-glob)?(=|$)/)],
+  ['find', aucune(FIND_ECRIT)],
+  ['jq', jqLecture],
+  // file -C compile un fichier magic ; sort -o écrit sa sortie, --compress-program lance un programme.
+  ['file', aucune(/^-[a-zA-Z]*C|^--compile/)],
+  ['sort', aucune(/^-[a-zA-Z]*o|^--(output|compress-program)/)],
+  // uniq entrée sortie écrit dans sortie : un seul fichier.
+  ['uniq', args => args.filter(a => !a.startsWith('-')).length <= 1],
+  ['plutil', args => (args[0] === '-lint' || args[0] === '-p') && args.slice(1).every(a => !a.startsWith('-') || a === '-s')],
+])
 
 function estLecture(m: string[]): boolean {
   const [prog = '', ...args] = m
-  if (prog === 'git') {
-    let i = 0
-    while (args[i] === '--no-pager' || args[i] === '-C') i += args[i] === '-C' ? 2 : 1
-    const sub = args[i] ?? ''
-    // --output écrit un fichier, --ext-diff lance un programme externe, git grep -O ouvre un éditeur.
-    return GIT_LECTURES.has(sub) && !args.slice(i + 1).some(a => /^--(output|ext-diff|open-files-in-pager)/.test(a) || (sub === 'grep' && /^-[A-Za-z]*O/.test(a)))
+  return LECTEURS.get(prog)?.(args) ?? false
+}
+
+// ── Variantes des commandes confirmées (v3.14) ───────────────────────────
+
+/** Une commande confirmée : son argv, et son outil quand il est connu (VerifCommande). */
+export type Confirmee = readonly string[] | { argv: readonly string[]; outil?: string }
+
+/** Les outils dont une variante ciblée passe : format et génération écrivent, le score CRAP n'est pas une commande. */
+const OUTILS_VARIANTES = new Set(['lint', 'typage', 'tests'])
+/** Les programmes qui en lancent un autre : le mot suivant est le vrai programme, même s'il a l'air d'un chemin. */
+const LANCEURS = new Set(['npx', 'bunx', 'pnpx', 'node', 'python', 'python3', 'ruby'])
+/** Un mot qui a l'air d'un chemin (« . », « lib/ », « a.ts ») est un argument, pas une sous-commande. */
+const RE_CHEMIN = /[\\/.]/
+const ABSOLU = /^([\\/]|~|[a-zA-Z]:)/
+/**
+ * Les options qui écrivent, réécrivent les attendus, lancent un serveur ou ne rendent jamais la main : -u, -w, -o, -b, -A en option
+ * courte (seule ou groupée), --fix, --write, --apply, --update*, --watch, --output*, --outDir, --coverage* (lcov écrit), --cache
+ * (eslint), --incremental et --build (tsc), --allow-write, --allow-run, --allow-all (deno), --ui, --open.
+ */
+const OPTION_ECRIT =
+  /^(?:--(?:update(?:-goldens|-snapshots?|Snapshot)?|fix(?:-[\w-]+)?|write|apply(?:-unsafe)?|unsafe|watch(?:All)?|ui|api|open|output(?:-?file|File)?|out(?:-?file|File|-?dir|Dir)|reporter-outfile|file-reporter|coverage[\w.-]*|merge-coverage|cache(?:-[\w-]+)?|generateTrace|incremental|build|delete[\w-]*|allow-(?:all|write|run|ffi))|-[a-zA-Z]*[uwoAb][a-zA-Z]*)(?:=|$)/
+/** Les options qui empêchent l'écriture : présentes dans la commande confirmée, elles restent dans la variante. */
+const GARDES = ['--noEmit', '--noemit', '--no-emit', '--run', '--output=none', '--check', '--dry-run', '--list-different']
+
+const nomProgramme = (p: string | undefined) => (p ?? '').split(/[\\/]/).pop()!.toLowerCase().replace(/\.(exe|cmd)$/, '')
+const tableau = <T>(x: readonly T[] | null | undefined): readonly T[] => (Array.isArray(x) ? x : [])
+
+/** L'argv d'une commande confirmée, donnée en liste ou en VerifCommande ; [] si illisible. */
+function argvDe(c: unknown): string[] {
+  const a = Array.isArray(c) ? c : (c as { argv?: unknown } | null)?.argv
+  return Array.isArray(a) ? a.filter((x): x is string => typeof x === 'string') : []
+}
+
+/** Une variante est-elle permise ? Pas pour un format ni une génération ; une liste nue (sans outil) : oui. */
+function variable(c: unknown): boolean {
+  return Array.isArray(c) || OUTILS_VARIANTES.has(String((c as { outil?: unknown } | null)?.outil))
+}
+
+/** Le mot suivant du préfixe est-il un programme ? Le premier (/usr/bin/node), ou celui d'un lanceur (node x.js, npx @nuxt/cli). */
+function estProgramme(tete: string[]): boolean {
+  return tete.length === 0 || (tete.length === 1 && LANCEURS.has(nomProgramme(tete[0])))
+}
+
+/** Le mot w prolonge-t-il le préfixe ? Ni option, ni jeton ({fichiers}), ni chemin, sauf un programme. */
+function prolonge(tete: string[], w: string): boolean {
+  if (w.startsWith('-') || w.includes('{')) return false
+  return !RE_CHEMIN.test(w) || estProgramme(tete)
+}
+
+/** Le programme et sa sous-commande : les premiers mots de l'argv confirmé, avant la première option, le premier chemin ou {fichiers}. */
+function prefixeDe(argv: string[]): string[] {
+  const tete: string[] = []
+  for (const w of argv) {
+    if (!prolonge(tete, w)) break
+    tete.push(w)
   }
-  if (prog === 'sed') {
-    const opts = args.filter(a => a.startsWith('-'))
-    const autres = args.filter(a => !a.startsWith('-'))
-    // -n obligatoire (rien n'est imprimé hors du script), -E / -r permis, tout le reste refusé (-i, -e, -f, --in-place…).
-    if (!opts.every(o => /^-[nEr]+$/.test(o) || o === '--quiet' || o === '--silent')) return false
-    if (!opts.some(o => /^-[Er]*n/.test(o) || o === '--quiet' || o === '--silent')) return false
-    return SED_SCRIPT.test(autres[0] ?? '')
-  }
-  if (prog === 'tail' && args.some(a => /^-[a-zA-Z]*[fF]|^--follow/.test(a))) return false
-  return LECTURES.has(prog)
+  return tete
+}
+
+/** Un chemin du dépôt : relatif sans « .. », ou absolu sous la racine ; \ et / indifférents. */
+function cheminDuDepot(p: string, racine?: string): boolean {
+  const s = p.replace(/\\/g, '/')
+  if (s.split('/').includes('..')) return false
+  if (!ABSOLU.test(s)) return true
+  const r = cle(racine)
+  return r !== '' && s.toLowerCase().startsWith(`${r}/`)
+}
+
+/** Un argument de variante : un mot de la commande confirmée, un chemin du dépôt, ou une option qui n'écrit pas (sa valeur, un chemin du dépôt). */
+function argPermis(a: string, confirme: string[], racine?: string): boolean {
+  if (confirme.includes(a)) return true
+  if (!a.startsWith('-')) return cheminDuDepot(a, racine)
+  return !OPTION_ECRIT.test(a) && cheminDuDepot(a.slice(a.indexOf('=') + 1), racine)
+}
+
+/** Les options de garde de la commande confirmée (--noEmit…) sont toutes dans la variante. */
+const gardesTenues = (argv: string[], m: string[]) => GARDES.filter(g => argv.includes(g)).every(g => m.includes(g))
+
+/**
+ * m est-elle une variante ciblée de la commande confirmée c ? Même programme et sous-commande (deux mots au moins), les options de
+ * garde gardées, puis des chemins du dépôt et des options qui n'écrivent pas. Pas de variante d'un format ni d'une génération.
+ */
+function estVariante(m: string[], c: unknown, racine?: string): boolean {
+  const argv = argvDe(c)
+  const tete = prefixeDe(argv)
+  if (!variable(c) || tete.length < 2 || !egaux(m.slice(0, tete.length), tete)) return false
+  return gardesTenues(argv, m) && m.slice(tete.length).every(a => argPermis(a, argv, racine))
+}
+
+/** La commande est-elle exactement une commande confirmée (argv joint par des espaces) ? */
+function exacte(c: string, listes: readonly unknown[]): boolean {
+  return listes.some(x => {
+    const a = argvDe(x)
+    return a.length > 0 && a.join(' ') === c
+  })
+}
+
+/** Les mots sans le préfixe Windows « cmd /c ». */
+function sansCmd(m: string[]): string[] {
+  return m.length > 2 && m[0]!.toLowerCase() === 'cmd' && m[1]!.toLowerCase() === '/c' ? m.slice(2) : m
+}
+
+/** Les mots d'une commande sans enchaînement : confirmée (avec {fichiers}), variante ciblée, ou lecture. */
+function motsPermis(m: string[] | undefined, listes: readonly unknown[], racine?: string): boolean {
+  if (!m?.length) return false
+  const sans = sansCmd(m)
+  return listes.some(a => estConfirmee(m, argvDe(a)) || estConfirmee(sans, argvDe(a)) || estVariante(sans, a, racine)) || estLecture(m)
 }
 
 /**
- * Le vérificateur peut-il lancer command (§8, lecture seule) ? Oui pour une commande confirmée donnée exactement
- * (argv joint par des espaces, ou mot à mot avec « {fichiers} » remplacé ; le préfixe Windows « cmd /c » est toléré),
- * et pour les lectures : git diff, show, log, status, blame, ls-files ; cat, ls, head, tail, grep, wc, pwd ;
- * sed -n avec un script d'impression. Tout enchaînement, redirection ou substitution est refusé. Ne lève jamais.
+ * Le vérificateur peut-il lancer command (§8, lecture seule) ? Oui pour une commande confirmée donnée exactement (argv joint par des
+ * espaces, ou mot à mot avec « {fichiers} » remplacé ; le préfixe Windows « cmd /c » est toléré), pour une variante ciblée d'une
+ * commande de lint, de typage ou de tests (v3.14 : estVariante ; racine : la racine du dépôt, pour les chemins absolus), et pour les
+ * lectures de LECTEURS. Tout enchaînement, redirection ou substitution est refusé. Ne lève jamais.
  */
-export function verifierBashAllowed(command: string, confirmees: string[][]): boolean {
+export function verifierBashAllowed(command: string, confirmees: readonly Confirmee[], racine?: string): boolean {
   try {
     const c = typeof command === 'string' ? command.trim() : ''
-    if (!c) return false
-    const listes = (Array.isArray(confirmees) ? confirmees : []).filter(a => Array.isArray(a) && a.length > 0)
-    if (listes.some(a => a.join(' ') === c)) return true
-    if (SHELL_INTERDIT.test(c)) return false
-    const m = mots(c)
-    if (!m || m.length === 0) return false
-    const sansPrefixe = m.length > 2 && m[0]!.toLowerCase() === 'cmd' && m[1]!.toLowerCase() === '/c' ? m.slice(2) : m
-    if (listes.some(a => estConfirmee(m, a) || estConfirmee(sansPrefixe, a))) return true
-    return estLecture(m)
+    const listes = tableau(confirmees)
+    if (exacte(c, listes)) return true
+    return !SHELL_INTERDIT.test(c) && motsPermis(mots(c), listes, racine)
   } catch {
     return false
   }
+}
+
+/**
+ * Le refus du Bash du vérificateur (v3.14) : les commandes confirmées du flow, ce qu'est une variante ciblée, les lectures. Court :
+ * il revient à chaque refus.
+ */
+export function refusVerificateur(confirmees: readonly Confirmee[]): string {
+  const cmds = tableau(confirmees)
+    .map(argvDe)
+    .filter(a => a.length > 0)
+    .map(a => `- ${a.join(' ')}`)
+  return [
+    'revo-flow : commande refusée, le vérificateur est en lecture seule.',
+    ...(cmds.length
+      ? ['Commandes confirmées du flow (« {fichiers} » = un ou plusieurs chemins du dépôt) :', ...cmds]
+      : ['Aucune commande confirmée pour ce flow : seules les lectures passent.']),
+    'Une variante ciblée d’une commande de lint, de typage ou de tests passe aussi : même programme et sous-commande, puis des chemins du dépôt et des options, sans option qui écrit (--fix, --write, -u, --update-goldens, -o, --watch, --coverage…).',
+    'Lectures : git diff, show, log, status, blame, grep, rev-parse ; cat, ls, head, tail, grep, rg, find, jq, wc, diff, sort, sed -n, plutil -lint ; gh pr view, gh run view, gh api en GET. Sans ;, &&, |, <, > ni $( ).',
+  ].join('\n')
 }
 
 // ── Triche dans le diff du flow ──────────────────────────────────────────
@@ -441,7 +641,7 @@ export const VERIFIER_PROMPT = [
   '1. Une preuve s’exécute, elle ne se déclare pas. Un « ok » exige une commande que TU as lancée pendant cette vérification et un extrait de sa sortie qui montre le critère tenu (le test nommé qui passe, la sortie attendue). Lire le code ne suffit jamais pour un « ok ». Ce que les agents affirment dans leurs réponses ne compte pas.',
   '2. « ko » : la commande et l’extrait qui montrent l’échec, ou le fichier et la ligne qui contredisent le critère, avec la raison.',
   '3. « non-verifiable » : aucune commande permise ne peut le montrer (serveur, émulateur, navigateur, service externe, donnée absente) — sauf si ta tâche t’ouvre la preuve web ou la preuve mobile : alors demande le serveur ou l’app et observe, voir « Preuve web » et « Preuve mobile » ; dis ce qui manquerait et ce que tu as pu vérifier à côté. Entre « ok » et « non-verifiable », dans le doute, choisis « non-verifiable » : ne devine jamais un « ok ».',
-  '4. Lecture seule : tu ne modifies, ne crées ni ne supprimes aucun fichier, et tu ne corriges rien. Bash est filtré : les commandes confirmées données dans ta tâche, et les lectures git diff, git show, git log, git status, cat, ls, head, tail, grep, wc, sed -n \'10,40p\'. Pas d’enchaînement (;, &&, |), pas de redirection (>, <), pas de $( ) ni de backticks. Une commande refusée : prends une autre lecture, ne cherche pas à contourner.',
+  '4. Lecture seule : tu ne modifies, ne crées ni ne supprimes aucun fichier, et tu ne corriges rien. Bash est filtré : les commandes confirmées données dans ta tâche ; leurs variantes ciblées pour le lint, le typage et les tests (même programme et sous-commande, puis des chemins du dépôt et des options, sans option qui écrit : --fix, --write, -u, --update-goldens, -o, --watch) ; et les lectures git diff, git show, git log, git status, git grep, git rev-parse, cat, ls, head, tail, grep, rg, find, jq, wc, diff, sort, sed -n \'10,40p\', plutil -lint, gh pr view, gh run view, gh api en GET. Pas d’enchaînement (;, &&, |), pas de redirection (>, <), pas de $( ) ni de backticks. Une commande refusée : le refus liste ce qui passe ; prends une variante ou une autre lecture, ne cherche pas à contourner.',
   '5. Triche : un test sauté (.skip, .only, xit), une assertion retirée, un @ts-ignore, un eslint-disable ou un as any ajouté pour faire passer, une config de lint ou de test assouplie : cite-le dans la preuve du critère concerné et juge « ko ».',
   '6. Méthode : lis le diff (git diff, git diff --stat), puis pour chaque critère trouve le test ou la sortie qui le couvre, lance la commande, lis la sortie, puis juge.',
   '',

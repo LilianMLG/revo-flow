@@ -1963,7 +1963,7 @@ test('test gelé modifié par Bash : la porte reste rouge sans l’accord de l�
   await endTurn($, w, verifier, 'completed')
   const r = await stop($)
   expect(w.asked.join('\n')).toMatch(/Le test gelé tests\/promo\.test\.ts \(écrit par « testeur »\) a été modifié hors des outils/)
-  expect(r.block).toMatch(/Garde-fous :[\s\S]*Test gelé tests\/promo\.test\.ts modifié hors outil : refusé par l’utilisateur/)
+  expect(r.block).toMatch(/Garde-fous et triches :[\s\S]*Test gelé tests\/promo\.test\.ts modifié hors outil : refusé par l’utilisateur/)
 })
 
 test('critères : parsePlan les numérote, refuse un critère vague ; planMarkdown et le coût estimé', () => {
@@ -2040,6 +2040,11 @@ test('historique : la colonne vérif (✓, ✗ accepté, observé, —)', () => 
   expect(h).toMatch(/Flow 4 .* · vérif —/)
   expect(verifMark({ ...base, etat: 'erreur' })).toBe('✗ erreur')
   expect(verifMark({ ...base, etat: 'non-verifie' })).toBe('✗')
+  expect(verifMark({ ...base, etat: 'non-verifie', pannes: ['tsc : délai dépassé'] })).toBe('✗ panne')
+  expect(verifMark({ ...base, etat: 'off' })).toBe('—')
+  // v3.14 : une porte verte qui n'a rien vu n'a pas de ✓.
+  expect(verifMark({ ...base, etat: 'verifie', vue: 'aveugle' })).toBe('– aveugle')
+  expect(verifMark({ ...base, etat: 'verifie', vue: 'rien', criteres: { total: 2, ok: 2 } })).toBe('– rien à vérifier · critères 2/2')
 })
 
 // ── Les agents installés (catalogue) ─────────────────────────────────────
@@ -2980,7 +2985,7 @@ test('revue de la PR #5 · critère ko sans personne : une exception redemandée
   expect((await stop($, { stop_hook_active: true })).block).toBeUndefined()
 })
 
-test('C8 · sans critère ko, la porte verte conclut ; un critère non vérifiable ne bloque pas mais s’affiche', async ($, on) => {
+test('C8 · sans critère ko, la porte verte conclut ; un critère non vérifiable ne bloque pas mais s’affiche ; sans fichier modifié, « rien à vérifier » (v3.14)', async ($, on) => {
   const w = world(on)
   seedVerif(w, WINDOWS)
   w.ctl.answer = 'Utiliser'
@@ -3000,8 +3005,12 @@ test('C8 · sans critère ko, la porte verte conclut ; un critère non vérifiab
   expect((await stop($)).block).toBeUndefined()
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't', reason: 'answer' } as never)
   await w.clock.settle()
-  expect(w.notified.join('\n')).toMatch(/terminé · vérifié ✓ · critères 1\/2 ·/)
-  expect(w.notified.join('\n')).not.toMatch(/ko/)
+  // Aucun fichier modifié : la porte n'avait rien à vérifier, elle ne dit pas « vérifié ✓ » (v3.14) ; ce n'est pas une porte aveugle.
+  expect(w.notified.join('\n')).toMatch(/terminé · rien à vérifier · critères 1\/2 ·/)
+  expect(w.notified.join('\n')).not.toMatch(/ko|vérifié ✓/)
+  expect(await run($, 'historique')).toMatch(/· vérif – rien à vérifier · critères 1\/2/)
+  expect(rapportOf(w)).toMatch(/\*\*Verdict\*\* : rien à vérifier \(aucun fichier modifié\)/)
+  expect(rapportOf(w)).toMatch(/"porte":"verte","porteAveugle":false/)
 })
 
 const pannes = (w: ReturnType<typeof world>) => w.asked.filter(q => q.includes("La porte n'a pas pu juger"))
@@ -3061,4 +3070,175 @@ test('C8 · porte en panne sans personne à qui demander (claude -p) : terminé 
   expect(w.notified.join('\n')).toMatch(/terminé · non vérifié \(porte en panne : typecheck délai dépassé\) ·/)
   expect(w.notified.join('\n')).not.toMatch(/accepté/)
   expect((w.store.journal as JournalEntry[])[0]!.verif).toMatchObject({ etat: 'non-verifie', pannes: ['typecheck : délai dépassé (10 min 00)'] })
+})
+
+// ── v3.14 : le vérificateur qui voit, la porte honnête ───────────────────
+
+test('v3.14 · Bash du vérificateur : une variante ciblée de la commande confirmée passe, une option qui écrit non ; le refus liste les commandes', async ($, on) => {
+  const w = world(on)
+  seedVerif(w, WINDOWS)
+  w.ctl.answer = 'Utiliser'
+  await launch($, w)
+  w.ctl.answer = 'Lancer'
+  await $.tool.call({ tool: 'mcp__revo-flow__plan', ...PLAN_C8 } as never)
+  const front = (await spawn($, 'Front panier')).agentId!
+  const api = (await spawn($, 'API promo')).agentId!
+  await $.tool.call({ tool: 'Edit', file_path: FILE, agentId: front, tool_use_id: 'u1' } as never)
+  await endTurn($, w, front, 'completed')
+  await endTurn($, w, api, 'completed')
+  const juge = (await spawn($, 'Vérificateur')).agentId!
+  const bash = async (command: string, id: string) => (await $.tool.call({ tool: 'Bash', command, agentId: juge, tool_use_id: id } as never)).deny
+  expect(await bash('npx tsc --noEmit -p tsconfig.app.json', 'b1')).toBeUndefined()
+  expect(await bash('gh api repos/moi/boutique/actions/runners', 'b2')).toBeUndefined()
+  expect(await bash('rg -n Promo components', 'b3')).toBeUndefined()
+  // Sans --noEmit, tsc écrirait ses .js : la garde de la commande confirmée reste exigée.
+  const refus = await bash('npx tsc -p tsconfig.app.json', 'b4')
+  expect(refus).toMatch(/commande refusée, le vérificateur est en lecture seule/)
+  expect(refus).toMatch(/Commandes confirmées du flow \(« \{fichiers\} » = un ou plusieurs chemins du dépôt\) :\n- npx tsc --noEmit/)
+  expect(refus).toMatch(/Une variante ciblée/)
+  expect(await bash('gh api -X POST repos/moi/boutique/issues', 'b5')).toMatch(/lecture seule/)
+})
+
+test('v3.14 · triche : un as any ajouté garde la porte rouge, l’orchestrateur reçoit la ligne ; l’exception la soumet à l’utilisateur, acceptée la porte repasse au vert', async ($, on) => {
+  const w = world(on)
+  seedVerif(w, WINDOWS)
+  const { front, api } = await launchVerif($, w)
+  const diff = ['diff --git a/components/Basket.vue b/components/Basket.vue', '--- a/components/Basket.vue', '+++ b/components/Basket.vue', '@@ -1 +1,2 @@', ' <template />', '+const total = panier as any', ''].join('\n')
+  // Le diff du flow depuis le commit de départ (git diff <commit> --) porte la triche.
+  w.runAvant.repond = a =>
+    a.includes('diff') && a.at(-1) === '--' && a.at(-2) === COMMIT ? { value: { exitCode: 0, stdout: diff, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } } : undefined
+  await $.tool.call({ tool: 'Edit', file_path: FILE, agentId: front, tool_use_id: 'u1' } as never)
+  w.verifRun.tsc = GREEN
+  await endTurn($, w, front, 'completed')
+  await endTurn($, w, api, 'completed')
+  const r = await stop($)
+  expect(r.block).toMatch(/Garde-fous et triches :\n- typage contourné \(as any\) : components\/Basket\.vue \(const total = panier as any\)\./)
+  expect(r.block).toMatch(/se soumet à l'utilisateur par cette exception/)
+  expect(w.states.verif).toMatchObject({ etat: 'rouge' })
+  // Rien n'a été demandé à l'utilisateur avant l'exception : c'est à l'orchestrateur de corriger ou de la demander.
+  expect(w.asked.some(q => q.includes('as any'))).toBe(false)
+  w.ctl.answer = 'Accepter'
+  const ex = JSON.stringify(await $.tool.call({ tool: 'mcp__revo-flow__verif', action: 'exception', motif: 'le type du SDK est faux, ticket ouvert' } as never))
+  expect(ex).toMatch(/accepte les triches ; la porte est verte/)
+  expect(w.asked.at(-1)!).toMatch(/L’orchestrateur demande une exception pour une triche du diff : typage contourné \(as any\), components\/Basket\.vue \(const total = panier as any\)\. Motif : « le type du SDK est faux, ticket ouvert »/)
+  expect((await stop($, { stop_hook_active: true })).block).toBeUndefined()
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't', reason: 'answer' } as never)
+  await w.clock.settle()
+  expect(w.notified.join('\n')).toMatch(/terminé · vérifié ✓/)
+  expect(rapportOf(w)).toMatch(/1 triche détectée/)
+  expect(rapportOf(w)).toMatch(/"triches":1/)
+})
+
+test('v3.14 · triche refusée sur l’exception : la porte reste rouge ; la suivante passe par la question de fin', async ($, on) => {
+  const w = world(on)
+  seedVerif(w, WINDOWS)
+  const { front, api } = await launchVerif($, w)
+  const diff = ['diff --git a/tests/promo.test.ts b/tests/promo.test.ts', '--- a/tests/promo.test.ts', '+++ b/tests/promo.test.ts', '@@ -1 +1 @@', "-it('C1', () => {})", "+it.skip('C1', () => {})", ''].join('\n')
+  w.runAvant.repond = a =>
+    a.includes('diff') && a.at(-1) === '--' && a.at(-2) === COMMIT ? { value: { exitCode: 0, stdout: diff, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } } : undefined
+  await $.tool.call({ tool: 'Edit', file_path: FILE, agentId: front, tool_use_id: 'u1' } as never)
+  w.verifRun.tsc = GREEN
+  await endTurn($, w, front, 'completed')
+  await endTurn($, w, api, 'completed')
+  expect((await stop($)).block).toMatch(/- test sauté \(\.skip\) : tests\/promo\.test\.ts/)
+  w.ctl.answer = 'Refuser'
+  expect(JSON.stringify(await $.tool.call({ tool: 'mcp__revo-flow__verif', action: 'exception', motif: 'test instable' } as never))).toMatch(/la porte reste rouge : test sauté \(\.skip\) : tests\/promo\.test\.ts .*refusé par l’utilisateur/)
+  expect((await stop($, { stop_hook_active: true })).block).toMatch(/refusé par l’utilisateur, reviens dessus/)
+  // Déjà refusée : une nouvelle exception est la question de fin, qui peut terminer non vérifié.
+  w.ctl.answer = 'Terminer non vérifié'
+  expect(JSON.stringify(await $.tool.call({ tool: 'mcp__revo-flow__verif', action: 'exception', motif: 'test instable' } as never))).toMatch(/accepte de terminer non vérifié/)
+  expect(w.asked.at(-1)!).toMatch(/La vérification reste rouge .*test sauté \(\.skip\)/)
+  expect((await stop($, { stop_hook_active: true })).block).toBeUndefined()
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't', reason: 'answer' } as never)
+  await w.clock.settle()
+  expect(w.notified.join('\n')).toMatch(/terminé · non vérifié \(triche détectée\) · accepté/)
+})
+
+test('v3.14 · porte aveugle : aucune commande n’a concerné un fichier du flow ; la fin n’est pas bloquée, mais rien ne dit « vérifié ✓ »', async ($, on) => {
+  const w = world(on)
+  seedVerif(w, WINDOWS)
+  w.ctl.answer = 'Ajuster'
+  await launch($, w)
+  w.ctl.answer = 'Utiliser'
+  const fixed = await $.tool.call({
+    tool: 'mcp__revo-flow__verif',
+    action: 'commandes',
+    commandes: [{ id: 'dart-analyze', outil: 'typage', argv: ['dart', 'analyze', '{fichiers}'], portee: 'fichiers', format: 'dart-machine' }],
+  } as never)
+  expect(JSON.stringify(fixed)).toMatch(/1 commande confirmée par l’utilisateur/)
+  w.ctl.answer = 'Lancer'
+  await $.tool.call({ tool: 'mcp__revo-flow__plan', ...PLAN } as never)
+  const front = (await spawn($, 'Front panier')).agentId!
+  const api = (await spawn($, 'API promo')).agentId!
+  await $.tool.call({ tool: 'Edit', file_path: FILE, agentId: front, tool_use_id: 'u1' } as never)
+  await endTurn($, w, front, 'completed')
+  await endTurn($, w, api, 'completed')
+  expect((await stop($)).block).toBeUndefined()
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't', reason: 'answer' } as never)
+  await w.clock.settle()
+  expect(w.notified.join('\n')).toMatch(/terminé · non vérifié : porte aveugle/)
+  expect(w.notified.join('\n')).not.toMatch(/vérifié ✓/)
+  expect(await run($, 'historique')).toMatch(/· vérif – aveugle/)
+  const rapport = rapportOf(w)
+  expect(rapport).toMatch(/\*\*Verdict\*\* : non vérifié : porte aveugle \(aucune commande n’a concerné un fichier du flow\)/)
+  expect(rapport).toMatch(/Non vérifié : .*porte aveugle \(aucune commande n’a concerné un fichier du flow\)/)
+  expect(rapport).toMatch(/"porte":"verte","porteAveugle":true/)
+})
+
+test('v3.14 · livraison sur porte aveugle : la PR reste proposée, la question et la description disent « non vérifié : porte aveugle »', { options: { architecture: false } }, async ($, on) => {
+  const w = world(on)
+  const etat = { fini: false }
+  const cmds = depotGithub(w, etat)
+  seedVerif(w, WINDOWS)
+  w.ctl.answer = 'Ajuster'
+  await launch($, w)
+  w.ctl.answer = 'Utiliser'
+  await $.tool.call({
+    tool: 'mcp__revo-flow__verif',
+    action: 'commandes',
+    commandes: [{ id: 'dart-analyze', outil: 'typage', argv: ['dart', 'analyze', '{fichiers}'], portee: 'fichiers', format: 'dart-machine' }],
+  } as never)
+  w.ctl.answer = 'Lancer'
+  await $.tool.call({ tool: 'mcp__revo-flow__plan', ...PLAN } as never)
+  const front = (await spawn($, 'Front panier')).agentId!
+  const api = (await spawn($, 'API promo')).agentId!
+  await $.tool.call({ tool: 'Edit', file_path: FILE, agentId: front, tool_use_id: 'u1' } as never)
+  await endTurn($, w, front, 'completed')
+  await endTurn($, w, api, 'completed')
+  expect((await stop($)).block).toBeUndefined()
+  etat.fini = true
+  w.ctl.answer = 'Brouillon'
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't9', reason: 'answer' } as never)
+  await w.clock.settle()
+  const questions = w.asked.filter(q => q.includes('Flow non vérifié : porte aveugle.'))
+  expect(questions).toHaveLength(1)
+  expect(questions[0]).toContain('ouvrir une PR vers main')
+  expect(questionsLivraison(w)).toEqual([])
+  const pr = cmds.find(c => c[0] === 'gh')!
+  const fichier = pr[pr.indexOf('--body-file') + 1]!
+  expect(fichier).toMatch(/\/rapports\/.+\.md$/)
+  const corps = Object.entries(w.disk).find(([k]) => k.endsWith(fichier.slice(fichier.indexOf('/rapports/'))))?.[1] ?? ''
+  expect(corps).toMatch(/\*\*Verdict\*\* : non vérifié : porte aveugle/)
+  expect((w.states.flow as Flow).livraison).toEqual({ url: 'https://github.com/moi/boutique/pull/42', branche: cmds.find(c => c.includes('switch'))!.at(-1)! })
+})
+
+test('v3.14 · livraison sans fichier modifié : « rien à vérifier », rien à pousser, ni question ni commande', { options: { architecture: false } }, async ($, on) => {
+  const w = world(on)
+  const etat = { fini: false }
+  const cmds = depotGithub(w, etat)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  seedVerif(w, WINDOWS)
+  const { front, api } = await launchVerif($, w)
+  w.verifRun.tsc = GREEN
+  await endTurn($, w, front, 'completed')
+  await endTurn($, w, api, 'completed')
+  expect((await stop($)).block).toBeUndefined()
+  etat.fini = true
+  w.ctl.answer = 'Brouillon'
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't9', reason: 'answer' } as never)
+  await w.clock.settle()
+  expect(rapportOf(w)).toMatch(/\*\*Verdict\*\* : rien à vérifier/)
+  expect(w.asked.filter(q => /Flow (non )?vérifié/.test(q))).toEqual([])
+  expect(cmds).toEqual([])
+  expect((w.states.flow as Flow).livraison).toBeUndefined()
 })

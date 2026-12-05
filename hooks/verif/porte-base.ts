@@ -17,6 +17,7 @@ import type {
   VerifMode,
   VerifResultat,
   VerifView,
+  VerifVue,
   WebEtat,
   WebServeur,
 } from '../../types/verif'
@@ -153,7 +154,9 @@ export type Gate = {
   /** Les tests gelés modifiés hors outil (Bash…), avec la réponse de l'utilisateur. */
   gelesModifies: { p: string; par: string; decision?: 'accepte' | 'refuse' }[]
   triches: Triche[]
-  /** Les réponses de l'utilisateur sur les triches bloquantes, par « motif|fichier ». */
+  /** Ce que la dernière porte n'a pas vu (v3.14, vuePorte) : aveugle, ou rien à vérifier ; absent quand elle a vu un fichier du flow. */
+  vue?: VerifVue
+  /** Les réponses de l'utilisateur sur les triches, par « motif|fichier » : bloquantes à la porte, signalées sur une exception (v3.14). */
   decisions: Map<string, 'accepte' | 'refuse'>
   criteres: Critere[]
   verdicts?: CritereVerdict[]

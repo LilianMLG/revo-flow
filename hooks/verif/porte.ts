@@ -12,8 +12,10 @@ import type {
   VerifJournal,
   VerifOutil,
   VerifPortee,
+  Triche,
   VerifResultat,
   VerifView,
+  VerifVue,
   WebEtat,
 } from '../../types/verif'
 import { normalizePath, parseStatus, type ProjectRef } from '../cache/store'
@@ -40,7 +42,7 @@ import {
   type Gate,
   type PorteCx,
 } from './porte-base'
-import { criteresKoText, panneQuestion, panneText, pannesOf, reportText, summaryLine } from './report'
+import { criteresKoText, panneQuestion, panneText, pannesOf, reportText, summaryLine, vuePorte } from './report'
 import { purgeOutputs, runBase, runGate } from './runner'
 import { hasGenAnnotation, withShell } from './scope'
 import { verifierWebTask } from './web'
@@ -346,14 +348,36 @@ async function keepLearned(cx: PorteCx, g: Gate, learnedVerif: ProjetVerif) {
 /** Le motif de detectCheats pour un test gelé modifié : couvert par le re-hash (gelesModifies), pas par une question de plus. */
 const FROZEN_MOTIF = 'test gelé modifié'
 
-/** Ce qui bloque la porte en plus des erreurs nouvelles : un test gelé modifié ou une triche bloquante, non acceptés. */
+/** La clé d'une triche dans les décisions de l'utilisateur. */
+const cleTriche = (t: Triche) => `${t.motif}|${t.fichier}`
+
+/** « .skip, tests/a.test.ts (it.skip(…)) » : une triche dans une question. */
+function tricheTexte(t: Triche): string {
+  return `${t.motif}, ${t.fichier}${t.extrait ? ` (${t.extrait})` : ''}`
+}
+
+/**
+ * Les triches qui gardent la porte rouge : depuis la v3.14 toutes, signalées comme bloquantes, sauf un test gelé (le re-hash en juge)
+ * et celles que l'utilisateur a acceptées.
+ */
+function trichesOuvertes(g: Gate): Triche[] {
+  return g.triches.filter(t => t.motif !== FROZEN_MOTIF && g.decisions.get(cleTriche(t)) !== 'accepte')
+}
+
+/** Les triches ouvertes sur lesquelles l'utilisateur ne s'est pas encore prononcé : une exception les lui soumet. */
+const trichesSansReponse = (g: Gate) => trichesOuvertes(g).filter(t => !g.decisions.has(cleTriche(t)))
+
+function gelLigne(x: Gate['gelesModifies'][number]): string {
+  return `Test gelé ${x.p} modifié hors outil${x.decision === 'refuse' ? ' : refusé par l’utilisateur, remets-le comme il était' : ' : en attente de la réponse de l’utilisateur'}.`
+}
+
+function tricheLigne(g: Gate, t: Triche): string {
+  return `${t.motif} : ${t.fichier}${t.extrait ? ` (${t.extrait})` : ''}${g.decisions.get(cleTriche(t)) === 'refuse' ? ' : refusé par l’utilisateur, reviens dessus' : ''}.`
+}
+
+/** Ce qui bloque la porte en plus des erreurs nouvelles : un test gelé modifié ou une triche, non acceptés. */
 function blockers(g: Gate): string[] {
-  return [
-    ...g.gelesModifies.filter(x => x.decision !== 'accepte').map(x => `Test gelé ${x.p} modifié hors outil${x.decision === 'refuse' ? ' : refusé par l’utilisateur, remets-le comme il était' : ' : en attente de la réponse de l’utilisateur'}.`),
-    ...g.triches
-      .filter(t => t.bloquant && t.motif !== FROZEN_MOTIF && g.decisions.get(`${t.motif}|${t.fichier}`) !== 'accepte')
-      .map(t => `${t.motif} : ${t.fichier}${t.extrait ? ` (${t.extrait})` : ''}${g.decisions.get(`${t.motif}|${t.fichier}`) === 'refuse' ? ' : refusé par l’utilisateur, reviens dessus' : ''}.`),
-  ]
+  return [...g.gelesModifies.filter(x => x.decision !== 'accepte').map(gelLigne), ...trichesOuvertes(g).map(t => tricheLigne(g, t))]
 }
 
 export const isGreen = (g: Gate, r: VerifResultat) => r.etat === 'vert' && blockers(g).length === 0
@@ -432,29 +456,33 @@ async function flowDiff(cx: PorteCx, g: Gate, scope: string[]): Promise<string> 
   return [tracked, ...added].filter(Boolean).join('\n')
 }
 
+/** Une triche soumise à l'utilisateur : Accepter ou Refuser ; Échap et sans personne : Refuser. La réponse est gardée par motif et fichier. */
+async function askTriche(cx: PorteCx, g: Gate, t: Triche, question: string) {
+  const { answer } = await askGate(cx, g, question, ['Accepter', 'Refuser'], { headless: 'Refuser', dismissed: 'Refuser' }, `${t.motif} : ${t.fichier}`)
+  g.decisions.set(cleTriche(t), answer === 'Accepter' ? 'accepte' : 'refuse')
+}
+
+/** Une triche bloquante (garde-fou modifié) pas encore soumise à l'utilisateur ; le test gelé a sa propre question (checkFrozen). */
+function aDemander(g: Gate, t: Triche): boolean {
+  return t.bloquant && t.motif !== FROZEN_MOTIF && !g.decisions.has(cleTriche(t))
+}
+
+/** Le test gelé de cette triche a-t-il changé depuis le gel (re-hash) ? */
+function geleModifie(g: Gate, t: Triche): boolean {
+  return g.gelesModifies.some(m => unfreeze([{ p: m.p, h: '-', par: m.par }], t.fichier).length === 0)
+}
+
 /**
- * La triche dans le diff du flow (§8) : signalée dans le panneau ; une triche bloquante (test gelé ou garde-fou modifié) est
- * soumise à l'utilisateur (Accepter / Refuser ; Échap et sans personne : Refuser) et garde la porte rouge sans son accord.
+ * Le diff du flow (§8), après les commandes : ce que la porte a vu (v3.14, vuePorte), puis la triche. Toute triche garde la porte
+ * rouge (blockers) ; une bloquante (garde-fou modifié) est soumise tout de suite à l'utilisateur, une signalée (.skip, as any…)
+ * l'est sur une exception demandée par l'orchestrateur (exceptionTriches).
  */
 async function checkCheats(cx: PorteCx, g: Gate, scope: string[]) {
+  g.vue = vuePorte(scope.length, g.dernier?.commandes ?? [])
   // Le diff part du commit de départ : il contient toujours la création des tests par le testeur. « test gelé modifié » n'est donc
   // retenu que pour un fichier que le re-hash a trouvé changé depuis le gel (checkFrozen, qui a déjà posé sa question).
-  g.triches = detectCheats(await flowDiff(cx, g, scope), g.gel).filter(
-    t => t.motif !== FROZEN_MOTIF || g.gelesModifies.some(m => unfreeze([{ p: m.p, h: '-', par: m.par }], t.fichier).length === 0),
-  )
-  for (const t of g.triches.filter(x => x.bloquant && x.motif !== FROZEN_MOTIF)) {
-    const key = `${t.motif}|${t.fichier}`
-    if (g.decisions.has(key)) continue
-    const { answer } = await askGate(
-      cx,
-      g,
-      `revo-flow a repéré dans le diff du flow : ${t.motif}, ${t.fichier}${t.extrait ? ` (${t.extrait})` : ''}. Accepter ce changement ?`,
-      ['Accepter', 'Refuser'],
-      { headless: 'Refuser', dismissed: 'Refuser' },
-      `${t.motif} : ${t.fichier}`,
-    )
-    g.decisions.set(key, answer === 'Accepter' ? 'accepte' : 'refuse')
-  }
+  g.triches = detectCheats(await flowDiff(cx, g, scope), g.gel).filter(t => t.motif !== FROZEN_MOTIF || geleModifie(g, t))
+  for (const t of g.triches.filter(x => aDemander(g, x))) await askTriche(cx, g, t, `revo-flow a repéré dans le diff du flow : ${tricheTexte(t)}. Accepter ce changement ?`)
 }
 
 /**
@@ -552,9 +580,9 @@ function blockText(g: Gate, r: VerifResultat): string {
   const extra = blockers(g)
   return [
     reportText(r, { tentative: g.blocks, maxTentatives: MAX_TENTATIVES + g.encore }),
-    ...(extra.length ? ['', 'Garde-fous :', ...extra.map(x => `- ${x}`)] : []),
+    ...(extra.length ? ['', 'Garde-fous et triches :', ...extra.map(x => `- ${x}`)] : []),
     '',
-    `Décide : corrige toi-même, ou reprends l'agent concerné avec SendMessage, puis conclus de nouveau ; ou demande une exception (${VERIF_TOOL} action exception, avec motif) si l'erreur ne relève pas de ce flow.`,
+    `Décide : corrige toi-même, ou reprends l'agent concerné avec SendMessage, puis conclus de nouveau ; ou demande une exception (${VERIF_TOOL} action exception, avec motif) si l'erreur ne relève pas de ce flow. Une triche (test sauté, assertion retirée, as any, @ts-ignore…) se corrige, ou se soumet à l'utilisateur par cette exception.`,
   ].join('\n')
 }
 
@@ -688,26 +716,59 @@ async function finPanne(cx: PorteCx, g: Gate, how: 'utilisateur' | 'headless' | 
   return undefined
 }
 
+/** L'état de la porte pour le journal : désactivée, en erreur, observée, vérifiée (verte) ou non vérifiée. */
+function etatJournal(g: Gate, green: boolean): VerifJournal['etat'] {
+  return g.mode === 'off' ? 'off' : g.erreur ? 'erreur' : g.mode === 'observer' ? 'observe' : green ? 'verifie' : 'non-verifie'
+}
+
+/** La revue d'architecture pour le journal : passée sur décision, ou le verdict ARCHI ; rien sans revue. */
+function archiJournal(g: Gate): Pick<VerifJournal, 'archi'> {
+  const archi: VerifJournal['archi'] = g.archiPassee ? 'passee' : g.archi?.verdict
+  return archi ? { archi } : {}
+}
+
+/** Les portes jugées, et si la première était rouge. */
+function tentativesJournal(g: Gate, r: VerifResultat | undefined, green: boolean): Pick<VerifJournal, 'tentatives' | 'premierRouge'> {
+  return { tentatives: Math.max(g.portes, r ? 1 : 0), premierRouge: g.premierRouge ?? (r ? !green : false) }
+}
+
+/** Les erreurs de la dernière porte : nouvelles (ou « nouvelle ? ») et préexistantes. */
+function erreursJournal(r: VerifResultat | undefined): Pick<VerifJournal, 'nouvelles' | 'preexistantes'> {
+  const erreurs = r?.erreurs ?? []
+  return { nouvelles: erreurs.filter(x => x.statut === 'nouvelle' || x.statut === 'nouvelle?').length, preexistantes: erreurs.filter(x => x.statut === 'preexistante').length }
+}
+
+/** Fini rouge sur décision, et les critères du plan. */
+function decisionsJournal(g: Gate, green: boolean): Pick<VerifJournal, 'accepte' | 'criteres'> {
+  return { ...(g.accepte && !green ? { accepte: true } : {}), ...(g.criteres.length ? { criteres: criteresCount(g) } : {}) }
+}
+
+/** Les commandes en panne de la dernière porte, s'il y en a. */
+function pannesJournal(r: VerifResultat | undefined): Pick<VerifJournal, 'pannes'> {
+  const pannes = r ? pannesOf(r) : []
+  return pannes.length ? { pannes } : {}
+}
+
+/** Ce qu'une porte verte n'a pas vu (v3.14) : seulement sur une porte vérifiée, la seule que le verdict dirait « vérifié ✓ ». */
+function vueJournal(g: Gate, etat: VerifJournal['etat']): Pick<VerifJournal, 'vue'> {
+  return etat === 'verifie' && g.vue ? { vue: g.vue } : {}
+}
+
 /** Le champ verif du journal (graphe et store) pour la porte de ce flow. */
 export function verifJournal(g: Gate): VerifJournal {
   const r = g.dernier
-  const fresh = r?.erreurs.filter(x => x.statut === 'nouvelle' || x.statut === 'nouvelle?').length ?? 0
-  const old = r?.erreurs.filter(x => x.statut === 'preexistante').length ?? 0
   const green = r ? isGreen(g, r) : false
-  const etat: VerifJournal['etat'] = g.mode === 'off' ? 'off' : g.erreur ? 'erreur' : g.mode === 'observer' ? 'observe' : green ? 'verifie' : 'non-verifie'
-  const archi: VerifJournal['archi'] = g.archiPassee ? 'passee' : g.archi?.verdict
+  const etat = etatJournal(g, green)
   return {
-    ...(archi ? { archi } : {}),
+    ...archiJournal(g),
     etat,
-    tentatives: Math.max(g.portes, r ? 1 : 0),
-    premierRouge: g.premierRouge ?? (r ? !green : false),
-    nouvelles: fresh,
-    preexistantes: old,
+    ...vueJournal(g, etat),
+    ...tentativesJournal(g, r, green),
+    ...erreursJournal(r),
     dureeMs: g.dureeMs,
     triches: g.triches.length,
-    ...(g.accepte && !green ? { accepte: true } : {}),
-    ...(g.criteres.length ? { criteres: criteresCount(g) } : {}),
-    ...(r && pannesOf(r).length ? { pannes: pannesOf(r) } : {}),
+    ...decisionsJournal(g, green),
+    ...pannesJournal(r),
     ...crapJournal(r),
     ...webJournal(g),
     ...mobileJournal(g),
@@ -755,12 +816,30 @@ export function verifSegment(g: Gate): string {
   return crit ? `${gateLine(g, r)} · ${crit}` : gateLine(g, r)
 }
 
-/** Le verdict de la porte seule : vérifié, rouge, en panne, garde-fou refusé ; préfixé en observateur, « accepté » quand l'utilisateur l'a voulu. */
+/** Le verdict d'une porte verte qui n'a rien vu (v3.14) : jamais « vérifié ✓ ». */
+const VUE_LIGNE: Record<VerifVue, string> = { aveugle: 'non vérifié : porte aveugle', rien: 'rien à vérifier' }
+
+/** La porte verte sans garde-fou ni triche : « vérifié ✓ », sauf si elle n'a rien vu. */
+function verteLigne(g: Gate, r: VerifResultat): string {
+  return g.vue ? VUE_LIGNE[g.vue] : summaryLine(r)
+}
+
+/** Ce qui garde une porte verte rouge : une triche (v3.14), ou un garde-fou refusé (test gelé, configuration des vérifications). */
+function blocageTexte(g: Gate): string {
+  return trichesOuvertes(g).some(t => !t.bloquant) ? 'triche détectée' : 'garde-fou refusé'
+}
+
+/** Le verdict de la porte sans préfixe : vérifié, aveugle, rien à vérifier, rouge, en panne, triche ou garde-fou refusé. */
+function porteLigne(g: Gate, r: VerifResultat): string {
+  const bloque = blockers(g).length > 0
+  if (r.etat === 'vert') return bloque ? `non vérifié (${blocageTexte(g)})` : verteLigne(g, r)
+  return r.etat === 'erreur' && !bloque ? `non vérifié (${panneText(r)})` : summaryLine(r)
+}
+
+/** Le verdict de la porte seule, préfixé en observateur, « accepté » quand l'utilisateur l'a voulu. */
 function gateLine(g: Gate, r: VerifResultat): string {
-  if (r.etat === 'vert' && blockers(g).length) return 'non vérifié (garde-fou refusé)'
-  const line = r.etat === 'erreur' && !blockers(g).length ? `non vérifié (${panneText(r)})` : summaryLine(r)
   const prefix = g.mode === 'observer' ? 'vérif observée : ' : ''
-  return `${prefix}${line}${g.accepte && !isGreen(g, r) ? ' · accepté' : ''}`
+  return `${prefix}${porteLigne(g, r)}${g.accepte && !isGreen(g, r) ? ' · accepté' : ''}`
 }
 
 /** Le testeur a fini : ses fichiers de test (ceux qu'il a modifiés) sont gelés à leur hash git (§8). */
@@ -1197,13 +1276,28 @@ async function exceptionTool(cx: PorteCx, g: Gate, motif: string): Promise<strin
   return 'revo-flow verif : la porte n’est pas rouge, pas d’exception à demander.'
 }
 
-/** L'exception sur une porte rouge : la question de fin (Terminer non vérifié, Une tentative de plus, Voir le détail). */
+/**
+ * L'exception sur une porte rouge : des triches pas encore soumises, sur une porte sans erreur (v3.14) : l'utilisateur les accepte ou les
+ * refuse une à une (exceptionTriches) ; sinon la question de fin (Terminer non vérifié, Une tentative de plus, Voir le détail).
+ */
 async function exceptionPorte(cx: PorteCx, g: Gate, r: VerifResultat, motif: string): Promise<string> {
+  if (r.etat === 'vert' && trichesSansReponse(g).length) return exceptionTriches(cx, g, motif)
   const choice = await endQuestion(cx, g, r, motif)
   if (choice === 'terminer') return 'revo-flow verif : l’utilisateur accepte de terminer non vérifié ; conclus (le flow sera marqué non vérifié).'
   if (g.blocks >= MAX_TENTATIVES + g.encore) g.encore++
   await persistVerif(cx, g)
   return 'revo-flow verif : l’utilisateur veut une tentative de plus : corrige, puis conclus.'
+}
+
+/**
+ * L'exception sur des triches (v3.14) : chacune est soumise à l'utilisateur avec le motif de l'orchestrateur. Acceptées, la porte
+ * repasse au vert et la suite (critères, architecture) se juge comme d'habitude ; une refusée garde la porte rouge.
+ */
+async function exceptionTriches(cx: PorteCx, g: Gate, motif: string): Promise<string> {
+  for (const t of trichesSansReponse(g)) await askTriche(cx, g, t, `L’orchestrateur demande une exception pour une triche du diff : ${tricheTexte(t)}. Motif : « ${motif} ». Accepter ce changement ?`)
+  await showResult(cx, g)
+  if (g.dernier && isGreen(g, g.dernier)) return 'revo-flow verif : l’utilisateur accepte les triches ; la porte est verte, conclus (elles restent dans le rapport).'
+  return `revo-flow verif : la porte reste rouge : ${blockers(g).join(' ')} Corrige, puis conclus.`
 }
 
 /** L'exception sur des critères ko (v3.6) : Terminer malgré (critères passés) ou Une tentative de plus ; sans personne, une tentative de plus. */

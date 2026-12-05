@@ -1,6 +1,6 @@
 // Le rapport de flow (docs/rd-v3 §2.4) : un markdown écrit en fin de flow, à côté du plan, qui sert de description de MR.
 // Pur : une mise en forme de ce que le flow sait déjà (agents, fichiers, porte, critères, cache), aucune collecte.
-import type { ArchiView, CacheStats, Critere, CritereVerdict, Entry, Flow, GardeDeclenchement, Lead, MobileView, VerifErreur, VerifEtatCommande, VerifJournal, VerifResultat, WebView } from '../types'
+import type { ArchiView, CacheStats, Critere, CritereVerdict, Entry, Flow, GardeDeclenchement, Lead, MobileView, VerifErreur, VerifJournal, VerifResultat, VerifVue, WebView } from '../types'
 import type { CoffreBilan, CoffreRaison } from '../types/coffre'
 import { blocBilan, type BilanArchi, type BilanFlow, type BilanPorte, type BilanPreuve } from './bilan'
 import { BUDGET_HONNETETE, type BudgetJournal } from './budget'
@@ -110,18 +110,33 @@ function changeLine(flow: Flow, liste: FichiersFlow, horsPlan: RapportInput['hor
   return `Changé : ${fichiers}, ${plural(flow.agents.length, 'agent', 'agents')} : ${flow.title}`
 }
 
-/** « Vérifié : » ce qui est vert : commandes de la porte, critères, revue d'architecture, preuve web ou mobile. */
-function verifieLine({ porte, criteres, verdicts, archi, web, mobile }: RapportInput): string {
+/** Toute la porte est-elle verte ? Sans erreur, ni triche, ni garde-fou ouvert (v3.14 : le journal n'est pas « non vérifié »), et elle a vu. */
+function porteVerte(verif: VerifJournal | undefined, porte: RapportPorte | undefined): boolean {
+  return porte?.resultat?.etat === 'vert' && verif?.etat !== 'non-verifie' && !verif?.vue
+}
+
+/** La porte dans « Vérifié : » : « porte verte » quand toute la porte l'est ; sur une porte rouge, en panne ou aveugle, ses seules commandes vertes. */
+function porteVerifiee(verif: VerifJournal | undefined, porte: RapportPorte | undefined): string {
   const vertes = (porte?.resultat?.commandes ?? []).filter(c => c.etat === 'ok').map(c => c.id)
+  if (!vertes.length) return ''
+  return `${porteVerte(verif, porte) ? 'porte verte' : 'commandes vertes de la porte'} (${vertes.join(', ')})`
+}
+
+/** « critères 3/4 » : les critères jugés ok ; '' sans critère ou sans ok. */
+function criteresVerifies(criteres: readonly Critere[] | undefined, verdicts: readonly CritereVerdict[] | undefined): string {
   const ok = verdicts?.filter(v => v.verdict === 'ok').length ?? 0
+  return criteres?.length && ok ? `critères ${ok}/${criteres.length}` : ''
+}
+
+/** « preuve mobile (2 captures) » ; '' sans capture. */
+function preuveVerifiee(web: WebView | undefined, mobile: MobileView | undefined): string {
   const captures = (web?.captures.length ?? 0) + (mobile?.captures.length ?? 0)
-  const parts = [
-    // « porte verte » seulement quand toute la porte l'est : sur une porte rouge ou en panne, seules les commandes vertes sont nommées.
-    vertes.length ? `${porte?.resultat?.etat === 'vert' ? 'porte verte' : 'commandes vertes de la porte'} (${vertes.join(', ')})` : '',
-    criteres?.length && ok ? `critères ${ok}/${criteres.length}` : '',
-    archi?.verdict === 'ok' ? 'revue d\'architecture' : '',
-    captures ? `preuve ${mobile?.captures.length ? 'mobile' : 'web'} (${plural(captures, 'capture', 'captures')})` : '',
-  ].filter(Boolean)
+  return captures ? `preuve ${mobile?.captures.length ? 'mobile' : 'web'} (${plural(captures, 'capture', 'captures')})` : ''
+}
+
+/** « Vérifié : » ce qui est vert : commandes de la porte, critères, revue d'architecture, preuve web ou mobile. */
+function verifieLine({ verif, porte, criteres, verdicts, archi, web, mobile }: RapportInput): string {
+  const parts = [porteVerifiee(verif, porte), criteresVerifies(criteres, verdicts), archi?.verdict === 'ok' ? 'revue d\'architecture' : '', preuveVerifiee(web, mobile)].filter(Boolean)
   return `Vérifié : ${parts.length ? parts.join(', ') : 'rien de prouvé'}.`
 }
 
@@ -145,16 +160,22 @@ function archiNonVerifiee(archi: ArchiView | undefined, leger?: boolean): string
   return archi.verdict === 'ok' ? [] : [`revue d'architecture ${ARCHI_TEXTE[archi.verdict].replace(/ [✓✗]/, '')}`]
 }
 
-/** Les exceptions de la porte : rouge accepté, triches, tests gelés modifiés et acceptés ; et la porte elle-même quand elle n'est pas verte. */
+/** Les tests gelés modifiés et acceptés par l'utilisateur. */
+const gelAccepte = (porte: RapportPorte | undefined) => (porte?.gelesModifies ?? []).filter(g => g.decision === 'accepte').length
+
+/** Les exceptions de la porte, dans l'ordre : quand chacune s'applique, et son texte. */
+const EXCEPTIONS_PORTE: { si: (v: VerifJournal, p: RapportPorte | undefined) => boolean; texte: (v: VerifJournal, p: RapportPorte | undefined) => string }[] = [
+  { si: v => v.etat === 'erreur', texte: () => 'porte en erreur' },
+  { si: v => v.vue === 'aveugle', texte: () => 'porte aveugle (aucune commande n’a concerné un fichier du flow)' },
+  { si: (v, p) => p?.accepte === true || v.accepte === true, texte: () => 'fini rouge sur décision de l\'utilisateur' },
+  { si: v => v.triches > 0, texte: v => plural(v.triches, 'triche détectée', 'triches détectées') },
+  { si: (_, p) => gelAccepte(p) > 0, texte: (_, p) => `${plural(gelAccepte(p), 'test gelé modifié', 'tests gelés modifiés')}, accepté` },
+]
+
+/** Les exceptions de la porte : en erreur, aveugle (v3.14), rouge accepté, triches, tests gelés modifiés et acceptés. */
 function porteNonVerifiee(verif: VerifJournal | undefined, porte: RapportPorte | undefined): string[] {
   if (!verif || verif.etat === 'off') return ['pas de porte de vérification']
-  const gel = (porte?.gelesModifies ?? []).filter(g => g.decision === 'accepte').length
-  return [
-    ...(verif.etat === 'erreur' ? ['porte en erreur'] : []),
-    ...(porte?.accepte || verif.accepte ? ['fini rouge sur décision de l\'utilisateur'] : []),
-    ...(verif.triches ? [plural(verif.triches, 'triche détectée', 'triches détectées')] : []),
-    ...(gel ? [`${plural(gel, 'test gelé modifié', 'tests gelés modifiés')}, accepté`] : []),
-  ]
+  return EXCEPTIONS_PORTE.filter(x => x.si(verif, porte)).map(x => x.texte(verif, porte))
 }
 
 /** « Non vérifié : » tout ce qu'un relecteur doit savoir ; « rien à signaler » sinon. */
@@ -246,8 +267,18 @@ function gardeSection(garde: Flow['garde']): string[] {
   return ['## Garde-fous', '', ...garde.map(gardeLigne), '']
 }
 
-/** Le verdict de la porte : « non vérifié (porte en panne : flutter-test : délai dépassé (10 min 00)) » quand elle n'a pas pu juger (v3.6). */
+/** Le verdict d'une porte verte qui n'a rien vu (v3.14) : jamais « vérifié ✓ ». */
+const VUE_VERDICT: Record<VerifVue, string> = {
+  aveugle: 'non vérifié : porte aveugle (aucune commande n’a concerné un fichier du flow)',
+  rien: 'rien à vérifier (aucun fichier modifié)',
+}
+
+/**
+ * Le verdict de la porte : « non vérifié (porte en panne : flutter-test : délai dépassé (10 min 00)) » quand elle n'a pas pu juger (v3.6),
+ * « non vérifié : porte aveugle » ou « rien à vérifier » quand, verte, elle n'a rien vu (v3.14).
+ */
 function verdictText(verif: VerifJournal): string {
+  if (verif.vue) return VUE_VERDICT[verif.vue]
   return verif.etat === 'non-verifie' && verif.pannes?.length && !verif.nouvelles ? `non vérifié (porte en panne : ${verif.pannes.join(' ; ')})` : ETAT[verif.etat]
 }
 
@@ -423,15 +454,6 @@ function porteBilan(verif: VerifJournal | undefined, accepte: boolean): BilanPor
   return p === 'rouge' && (accepte || verif.accepte === true) ? 'acceptee' : p
 }
 
-/** Une commande de la porte qui n'a reçu aucun fichier : sautée faute de fichier concerné. */
-const sansFichier = (c: VerifEtatCommande) => c.etat === 'saute' && /aucun fichier/.test(c.note ?? '')
-
-/** La porte aveugle : aucun fichier vu, ou aucune commande (hors score CRAP) qui ait concerné un fichier. */
-function porteAveugle(porte: RapportPorte | undefined, fichiers: number): boolean {
-  const cmds = (porte?.resultat?.commandes ?? []).filter(c => c.outil !== 'qualite')
-  return fichiers === 0 || (cmds.length > 0 && cmds.every(sansFichier))
-}
-
 /** Les critères du bilan : leur nombre, et combien sont ok, ko, non vérifiables ou sans verdict. */
 function criteresBilan(criteres: readonly Critere[] | undefined, verdicts: readonly CritereVerdict[] | undefined): BilanFlow['criteres'] {
   const vs = (criteres ?? []).map(c => verdicts?.find(x => x.id === c.id)?.verdict ?? 'sans')
@@ -473,7 +495,8 @@ export function bilanDuRapport(input: RapportInput): BilanFlow {
     fin: new Date(flow.endedAt ?? flow.startedAt).toISOString(),
     leger,
     porte: porteBilan(verif, porte?.accepte === true),
-    porteAveugle: porteAveugle(porte, fichiersRapport(input).fichiers.length),
+    // La porte aveugle est celle du verdict (v3.14, vuePorte) : un flow sans fichier modifié n'est pas aveugle, il n'avait rien à vérifier.
+    porteAveugle: verif?.vue === 'aveugle',
     criteres: criteresBilan(input.criteres, input.verdicts),
     archi: archiBilan(input.archi, leger),
     triches: verif?.triches ?? 0,

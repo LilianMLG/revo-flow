@@ -116,7 +116,7 @@ import type { CoffreOptions } from '../types/coffre'
 import { doctorText, isCodeMode, manifestsOf, pluginVersion, versionText, type DoctorInput } from './doctor'
 import { faitErreur, noteErreur, erreursDoctor, readErreurs, type Avale, type ErreurAvalee } from './erreurs'
 import { MANIFESTES, SONDES, detectCommands, flutterVersionTrap, fvmVersion, manifestPaths, needsConfirm, withoutCrap } from './verif/detect'
-import { TESTER_BRIEF, VERIFIER_PROMPT, verifierBashAllowed } from './verif/garde'
+import { TESTER_BRIEF, VERIFIER_PROMPT, refusVerificateur, verifierBashAllowed } from './verif/garde'
 import { withShell } from './verif/scope'
 import { DEVTOOLS_MCP_PAQUET, isScreenshotCall, isWebTool, webToolDenial } from './verif/web'
 import { MOBILE_MCP, MOBILE_MCP_PAQUET, isMobileMcpTool, mobileToolDenial } from './verif/mobile'
@@ -1328,8 +1328,8 @@ function gardeCx($: $): GardeCx {
   }
 }
 
-/** Les commandes confirmées du projet, telles que le vérificateur peut les lancer (argv) : sans la commande crap ni les flags de couverture ('{sorties}'). */
-const confirmedArgv = () => (gate ? withoutCrap(verifOfGraph(cacheEtat.graphCache.get(gate.ref.cle)?.graph.projet.verif, opts.crap)?.commandes ?? []).map(c => c.argv) : [])
+/** Les commandes confirmées du projet, telles que le vérificateur peut les lancer (argv et outil, pour ses variantes) : sans la commande crap ni les flags de couverture ('{sorties}'). */
+const confirmedCmds = () => (gate ? withoutCrap(verifOfGraph(cacheEtat.graphCache.get(gate.ref.cle)?.graph.projet.verif, opts.crap)?.commandes ?? []) : [])
 
 // ── Preuve web (v3, docs/rd-v2/execution.md §2) ──────────────────────────
 
@@ -2675,11 +2675,8 @@ export const register: Register = (on, options) => {
     // Le vérificateur est en lecture seule : son Bash ne passe que pour des lectures et les commandes confirmées (§8).
     if (tool === 'Bash' && isVerifierCall) {
       const command = text((e as unknown as { command?: unknown }).command)
-      if (!verifierBashAllowed(command, confirmedArgv())) {
-        return {
-          deny: 'revo-flow : le vérificateur est en lecture seule. Seules passent les lectures (git diff, git show, git log, git status, cat, ls, head, tail, grep, wc, sed -n) et les commandes de vérification confirmées données dans ta tâche, sans enchaînement ni redirection.',
-        }
-      }
+      const confirmees = confirmedCmds()
+      if (!verifierBashAllowed(command, confirmees, gate?.ref.racine)) return { deny: refusVerificateur(confirmees) }
     }
     // Une capture d'écran du vérificateur pendant la preuve web est rangée avec les sorties du flow (au mieux, jamais bloquant).
     const kept = async <R extends { deny?: unknown; isError?: boolean }>(ran: R): Promise<R> => {

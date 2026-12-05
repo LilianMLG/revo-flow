@@ -166,6 +166,10 @@ describe('renduNoteFlow', () => {
     expect(verdictNote('off')).toBe('sans porte')
     expect(verdictNote(undefined)).toBe('sans porte')
     expect(verdictNote('constructor')).toBe('sans porte')
+    // v3.14 : une porte verte qui n'a rien vu.
+    expect(verdictNote('aveugle')).toBe('porte aveugle')
+    expect(verdictNote('rien')).toBe('rien à vérifier')
+    expect(renduNoteFlow(entree({ porte: 'aveugle' }), index)).toContain('Porte de vérification : non vérifié : porte aveugle')
   })
 })
 

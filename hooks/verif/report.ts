@@ -1,6 +1,6 @@
 // Le rapport de la porte à l'orchestrateur (docs/rd-v2/conception.md §7) : erreurs nouvelles seulement, groupées par fichier, 30 au plus,
 // 4 000 tokens au plus ; le reste est compté (« et 14 autres ») et la sortie complète reste dans un fichier texte. Pur, texte seulement.
-import type { VerifEtatCommande, VerifErreur, VerifResultat } from '../../types/verif'
+import type { VerifEtatCommande, VerifErreur, VerifResultat, VerifVue } from '../../types/verif'
 import { norm } from './scope'
 
 /** Erreurs détaillées au plus. */
@@ -158,4 +158,17 @@ export function summaryLine(r: VerifResultat): string {
   }
   const err = r.commandes.filter(c => c.etat === 'erreur').map(c => c.id)
   return err.length ? `non vérifié (${err.join(', ')} : erreur)` : 'non vérifié (erreur)'
+}
+
+/** Une commande de la porte sautée faute de fichier concerné (« aucun fichier concerné », « aucun fichier dart modifié »). */
+const sansFichier = (c: VerifEtatCommande) => c.etat === 'saute' && /aucun fichier/.test(c.note ?? '')
+
+/**
+ * Ce que la porte a vu (v3.14) : « rien » quand le flow n'a modifié aucun fichier (fichiers : la portée de la porte) ; « aveugle »
+ * quand aucune de ses commandes, hors score CRAP, n'a concerné un fichier du flow ; undefined quand elle a vu quelque chose.
+ */
+export function vuePorte(fichiers: number, commandes: readonly VerifEtatCommande[]): VerifVue | undefined {
+  if (fichiers === 0) return 'rien'
+  const cmds = commandes.filter(c => c.outil !== 'qualite')
+  return cmds.length > 0 && cmds.every(sansFichier) ? 'aveugle' : undefined
 }

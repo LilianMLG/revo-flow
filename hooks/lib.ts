@@ -1128,17 +1128,26 @@ export function criteresMark(c: { total: number; ok: number; ko?: number } | und
   return `critères ${c.ok}/${c.total}${c.ko ? ` · ${c.ko} ko` : ''}`
 }
 
-/** La marque de la porte seule : ✓, ✗ panne, ✗ accepté, ✗, ✗ erreur, observé ou —. */
+/** Les marques d'une porte ni vérifiée ni rouge. */
+const MARQUE_PORTE: Partial<Record<VerifJournal['etat'], string>> = { erreur: '✗ erreur', observe: 'observé' }
+/** Une porte verte qui n'a rien vu (v3.14) : pas de ✓. */
+const MARQUE_VUE = { aveugle: '– aveugle', rien: '– rien à vérifier' } as const
+
+/** La marque d'une porte rouge : ✗ panne, ✗ accepté ou ✗. */
+function marqueRouge(v: VerifJournal): string {
+  return v.pannes?.length && !v.nouvelles ? '✗ panne' : v.accepte ? '✗ accepté' : '✗'
+}
+
+/** La marque de la porte seule : ✓, – aveugle, – rien à vérifier, ✗ panne, ✗ accepté, ✗, ✗ erreur, observé ou —. */
 function porteMark(v: VerifJournal): string {
-  if (v.etat === 'verifie') return '✓'
-  if (v.etat === 'non-verifie') return v.pannes?.length && !v.nouvelles ? '✗ panne' : v.accepte ? '✗ accepté' : '✗'
-  if (v.etat === 'erreur') return '✗ erreur'
-  if (v.etat === 'observe') return 'observé'
-  return '—'
+  if (v.etat === 'verifie') return v.vue ? MARQUE_VUE[v.vue] : '✓'
+  if (v.etat === 'non-verifie') return marqueRouge(v)
+  return MARQUE_PORTE[v.etat] ?? '—'
 }
 
 /**
- * La colonne « vérif » de l'historique : ✓ vérifié ; ✗ panne (la porte n'a pas pu juger) ; ✗ accepté (fini rouge sur décision de
+ * La colonne « vérif » de l'historique : ✓ vérifié ; – aveugle (porte verte qui n'a vu aucun fichier du flow) ; – rien à vérifier (aucun
+ * fichier modifié) ; ✗ panne (la porte n'a pas pu juger) ; ✗ accepté (fini rouge sur décision de
  * l'utilisateur) ; ✗ (rouge sans décision, sans personne à qui demander) ; ✗ erreur (revo-flow a planté, la porte s'est ouverte) ;
  * observé ; — sans porte. Puis les critères s'il y en a : « ✓ · critères 6/8 · 1 ko ».
  */

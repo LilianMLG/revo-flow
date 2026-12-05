@@ -358,6 +358,8 @@ export type MobileView = {
   /** La raison d'un refus ou d'une erreur, en une phrase. */
   note?: string
 }
+/** Ce qu'une porte verte n'a pas vu (v3.14) : aveugle, ou rien à vérifier. */
+export type VerifVue = 'aveugle' | 'rien'
 /** Le champ verif du journal (graphe et store). */
 export type VerifJournal = {
   etat: 'verifie' | 'non-verifie' | 'observe' | 'off' | 'erreur'
@@ -382,6 +384,8 @@ export type VerifJournal = {
   mobile?: { etat: MobileEtat; captures: number; verdicts: number; ko: number }
   /** La revue d'architecture (v3.2) : le verdict de l'étape ARCHI du vérificateur ; absente si elle n'a pas eu lieu. */
   archi?: 'ok' | 'ko' | 'non-verifiable' | 'passee'
+  /** Porte verte qui n'a rien vu (v3.14) : aveugle (aucune commande n'a concerné un fichier du flow) ou rien (aucun fichier modifié). Absente : elle a vu. */
+  vue?: VerifVue
 }
 /** Ce que le panneau et la bande montrent (atom `verif` de register.tsx). */
 export type VerifView = {

@@ -30,7 +30,7 @@ export type NoteFlowEntree = {
   date: string
   projet?: string
   branche?: string
-  /** VerifJournal.etat (verifie, non-verifie, observe, off, erreur) ; absent : sans porte. */
+  /** VerifJournal.etat (verifie, non-verifie, observe, off, erreur), ou sa vue (aveugle, rien) quand la porte verte n'a rien vu (v3.14) ; absent : sans porte. */
   porte?: string
   /** Les critères du plan et le verdict du vérificateur (ok, ko, non-verifiable ; absent : sans verdict). */
   criteres?: { id: string; verdict?: string }[]
@@ -55,13 +55,20 @@ export type NoteFlowEntree = {
   declare?: NoteFlowDeclare
 }
 
-const VERDICT_NOTE: Record<string, string> = { verifie: 'vérifié', 'non-verifie': 'non vérifié', erreur: 'non vérifié', observe: 'observé' }
-const PORTE_TEXTE: Record<string, string> = { vérifié: 'vérifié ✓', 'non vérifié': 'non vérifié ✗', observé: 'observé (non bloquant)', 'sans porte': 'sans porte' }
+const VERDICT_NOTE: Record<string, string> = { verifie: 'vérifié', 'non-verifie': 'non vérifié', erreur: 'non vérifié', observe: 'observé', aveugle: 'porte aveugle', rien: 'rien à vérifier' }
+const PORTE_TEXTE: Record<string, string> = {
+  vérifié: 'vérifié ✓',
+  'non vérifié': 'non vérifié ✗',
+  observé: 'observé (non bloquant)',
+  'porte aveugle': 'non vérifié : porte aveugle',
+  'rien à vérifier': 'rien à vérifier',
+  'sans porte': 'sans porte',
+}
 const CRITERE_TEXTE: Record<string, string> = { ok: 'ok ✓', ko: 'ko ✗', 'non-verifiable': 'non vérifiable' }
 
 const a = (o: Record<string, string>, k: string): string | undefined => (Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined)
 
-/** Le verdict du frontmatter : vérifié, non vérifié (porte rouge ou en erreur), observé, sans porte (off ou absente). */
+/** Le verdict du frontmatter : vérifié, non vérifié (porte rouge ou en erreur), porte aveugle, rien à vérifier (v3.14), observé, sans porte (off ou absente). */
 export function verdictNote(porte: string | undefined): string {
   return a(VERDICT_NOTE, String(porte ?? '')) ?? 'sans porte'
 }

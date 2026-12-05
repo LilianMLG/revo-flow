@@ -302,6 +302,12 @@ export function questionLivraison(o: {
   }
 }
 
+/** La question d'un flow à porte aveugle (v3.14) : la PR reste proposée, mais la question ne dit pas « Flow vérifié ». */
+export function questionPorte(q: { question: string; options: string[] }, aveugle: boolean): { question: string; options: string[] } {
+  if (!aveugle) return q
+  return { ...q, question: q.question.replace(/^Flow vérifié\./, 'Flow non vérifié : porte aveugle.') }
+}
+
 /** Les arguments de `gh pr create` : base, branche, titre, rapport du flow en description, brouillon ou non. */
 export function argsPrCreate(o: { base: string; branche: string; titre: string; corps: string; brouillon: boolean; repo?: string }): string[] {
   return ['gh', 'pr', 'create', ...(o.repo ? ['--repo', o.repo] : []), '--base', o.base, '--head', o.branche, '--title', o.titre, '--body-file', o.corps, ...(o.brouillon ? ['--draft'] : [])]
