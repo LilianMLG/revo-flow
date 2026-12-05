@@ -17,7 +17,10 @@ export type BilanFlow = {
   fin: string
   leger: boolean
   porte: BilanPorte
-  /** Aucune commande de la porte n'a concerné de fichier, ou aucun fichier n'a été vu. */
+  /**
+   * La porte n'a vu aucun fichier du flow : aucune de ses commandes (hors score CRAP) n'en a concerné un. Depuis la v3.14, c'est le
+   * verdict « non vérifié : porte aveugle » ; un flow sans fichier modifié n'est pas aveugle (« rien à vérifier »), à la relecture aussi.
+   */
   porteAveugle: boolean
   criteres: BilanCriteres
   archi: BilanArchi
@@ -123,9 +126,8 @@ function porteAncienne(texte: string): BilanPorte {
 /** Les commandes de la porte (« - ✓ `dart-analyze` : … ») hors crap, et leur suite de ligne. */
 const commandesAnciennes = (texte: string) => [...texte.matchAll(/^- [✓✗–⚠] `([^`]+)` : (.*)$/gm)].filter(m => m[1] !== 'crap').map(m => m[2]!)
 
-/** Porte aveugle : aucun fichier modifié, ou toutes les commandes de la porte sans fichier concerné. */
+/** Porte aveugle : toutes les commandes de la porte sans fichier concerné. */
 function aveugleAncien(texte: string): boolean {
-  if (texte.includes('aucun fichier modifié pendant ce flow')) return true
   const cmds = commandesAnciennes(texte)
   return cmds.length > 0 && cmds.every(c => c.includes('aucun fichier'))
 }
@@ -192,13 +194,20 @@ function lireAncien(texte: string, titre: string): BilanLu {
   }
 }
 
-/** Un rapport relu : le bloc quand il existe, sinon ses sections ; undefined si ce n'est pas un rapport de flow. */
+/** La section des fichiers d'un rapport de flow sans fichier modifié. */
+const SANS_FICHIER = 'aucun fichier modifié pendant ce flow'
+
+/**
+ * Un rapport relu : le bloc quand il existe, sinon ses sections ; undefined si ce n'est pas un rapport de flow. Un flow sans fichier
+ * modifié n'est jamais une porte aveugle (règle de la v3.14, appliquée aux anciens rapports pour comparer les versions à règle égale).
+ */
 export function lireRapport(texte: string): BilanLu | undefined {
   const t = String(texte ?? '')
   const titre = ligne(t, /^# Rapport : (.+)$/m)
   if (!titre) return undefined
   const o = jsonDuBloc(t)
-  return o ? lireBloc(o, titre) : lireAncien(t, titre)
+  const b = o ? lireBloc(o, titre) : lireAncien(t, titre)
+  return t.includes(SANS_FICHIER) ? { ...b, porteAveugle: false } : b
 }
 
 // ── Verdicts et causes ───────────────────────────────────────────────────

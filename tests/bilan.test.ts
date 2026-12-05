@@ -176,7 +176,7 @@ const lu = (over: Partial<BilanLu> = {}): BilanLu => ({ ...bilan(), titre: 'Un f
 // ── Lecture ──────────────────────────────────────────────────────────────
 
 describe('lireRapport', () => {
-  test('ancien rapport sans « En clair » : projet sans la branche, fin, porte, critères sans verdict, porte aveugle (aucun fichier), version « avant 3.13 »', () => {
+  test('ancien rapport sans « En clair » : projet sans la branche, fin, porte, critères sans verdict, pas aveugle sans fichier (règle v3.14), version « avant 3.13 »', () => {
     expect(lireRapport(ANCIEN)).toEqual({
       v: 1,
       titre: 'Fin de trajet hors réseau (#694)',
@@ -185,7 +185,7 @@ describe('lireRapport', () => {
       fin: '2026-11-05T19:43',
       leger: false,
       porte: 'verte',
-      porteAveugle: true,
+      porteAveugle: false,
       criteres: { total: 2, ok: 0, ko: 0, nonVerifiable: 0, sansVerdict: 2 },
       archi: 'absente',
       triches: 0,
@@ -328,8 +328,8 @@ describe('bilanText', () => {
     expect(lignes[0]).toBe('- 2026-12-06 · solide  · Solide 1')
     expect(lignes[1]).toBe('- 2026-12-04 · fragile · Limites de tonnage au-delà de 150 km (#1038) : porte aveugle, 2 critères non vérifiables, triche ×2, preuve mobile ratée')
     expect(lignes[2]).toBe('- 2026-11-20 · rouge   · Corriger un libellé : fini rouge accepté')
-    expect(lignes[3]).toContain('porte aveugle, 2 critères sans verdict, pas de revue d\'architecture')
-    expect(t).toContain('Échecs récurrents :\n1. porte aveugle : 2 flows')
+    expect(lignes[3]).toContain(': 2 critères sans verdict, pas de revue d\'architecture')
+    expect(t).toContain('Échecs récurrents :\n1. porte aveugle : 1 flow\n')
     expect(t).toContain(`- ${AVANT_313} : 3 flows · 0 % solides · 33 % critères prouvés · 67 % non vérifiables ou sans verdict · 0,7 triche par flow`)
     expect(t).toContain('- 3.13.0 : 1 flow · 100 % solides')
     expect(t).toContain(`3.13.0 contre ${AVANT_313} : solides 0 % → 100 % ↑, prouvés 33 % → 100 % ↑ : trop peu de flows.`)

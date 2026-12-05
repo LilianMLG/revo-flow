@@ -605,7 +605,9 @@ test('enClair : le non vérifié réunit critères, commandes en panne ou sauté
     verdicts: [{ id: 'C1', verdict: 'ko', preuve: 'x' }, { id: 'C2', verdict: 'non-verifiable', preuve: 'y' }, { id: 'C3', verdict: 'ok', preuve: 'z' }],
     archi: { verdict: 'ko' },
   })
-  expect(lines[1]).toBe('Vérifié : porte verte (tsc), critères 1/4.')
+  // v3.14 : une porte sans erreur mais tenue rouge par des triches ou un garde-fou n'est pas « porte verte ».
+  expect(lines[1]).toBe('Vérifié : commandes vertes de la porte (tsc), critères 1/4.')
+  expect(enClair({ ...BASE, verif: VERIF_OK, porte: porteAvec(cmd('tsc', 'ok')) })[1]).toBe('Vérifié : porte verte (tsc).')
   // Revue de la PR #5 : sur une porte rouge, « porte verte » ne s'écrit pas ; seules les commandes vertes sont nommées.
   const rouge = porteAvec(cmd('lint', 'ko'), cmd('tsc', 'ok'))
   rouge.resultat = { ...rouge.resultat!, etat: 'rouge' }
@@ -872,7 +874,7 @@ test('rapportMarkdown : le bloc revo-flow:bilan est la dernière ligne, une seul
   expect(md.indexOf('## Durée, coût et tokens')).toBeLessThan(md.indexOf('<!-- revo-flow:bilan'))
 })
 
-test('bilanDuRapport : porte absente, rouge, acceptée ou observée ; aveugle sans fichier ou sans commande concernée ; léger ; preuve web', () => {
+test('bilanDuRapport : porte absente, rouge, acceptée ou observée ; aveugle selon le verdict de la porte ; léger ; preuve web', () => {
   const b = (over: Partial<RapportInput>) => bilanDuRapport({ ...BASE, ...over })
   // Sans porte ni version : porte absente, pas de champ version ; trois fichiers vus, donc pas aveugle.
   expect(b({})).toMatchObject({ porte: 'absente', porteAveugle: false, archi: 'absente', triches: 0, preuve: {} })
@@ -882,10 +884,11 @@ test('bilanDuRapport : porte absente, rouge, acceptée ou observée ; aveugle sa
   expect(b({ verif: { ...VERT, etat: 'non-verifie' }, porte: { accepte: true } }).porte).toBe('acceptee')
   expect(b({ verif: { ...VERT, etat: 'observe' } }).porte).toBe('absente')
   expect(b({ verif: { ...VERT, etat: 'off' } }).porte).toBe('absente')
-  // Aveugle : aucun fichier vu, ou toutes les commandes (hors score CRAP) sautées faute de fichier concerné.
-  expect(b({ entries: [] }).porteAveugle).toBe(true)
+  // Aveugle (v3.14) : le verdict de la porte (vue « aveugle », vuePorte) ; un flow sans fichier modifié n'avait rien à vérifier, il n'est pas aveugle.
   const sautees = porteDe(commande('lint', 'lint', 'saute', 'aucun fichier concerné'), commande('test', 'tests', 'saute', 'aucun fichier **/*.dart modifié'), commande('crap', 'qualite', 'ok'))
-  expect(b({ verif: VERT, porte: sautees }).porteAveugle).toBe(true)
+  expect(b({ verif: { ...VERT, vue: 'aveugle' }, porte: sautees })).toMatchObject({ porte: 'verte', porteAveugle: true })
+  expect(b({ entries: [], verif: { ...VERT, vue: 'rien' }, porte: sautees })).toMatchObject({ porte: 'verte', porteAveugle: false })
+  expect(b({ entries: [] }).porteAveugle).toBe(false)
   const uneLancee = porteDe(commande('lint', 'lint', 'saute', 'aucun fichier concerné'), commande('test', 'tests', 'ok'))
   expect(b({ verif: VERT, porte: uneLancee }).porteAveugle).toBe(false)
   // Mode léger : sans revue d'architecture, « leger » ; une revue terminée sans verdict (passée) compte absente.

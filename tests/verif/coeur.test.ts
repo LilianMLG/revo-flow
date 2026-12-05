@@ -5,7 +5,7 @@ import { MANIFESTES, PLUGIN_JSON, SONDES, argvText, commandLabel, commandsQuesti
 import { PAQUET_MS, dartTests, globMatch, hasGenAnnotation, paquetMax, parFichierOf, plan, relative, withShell } from '../../hooks/verif/scope'
 import { normalizeMessage, parseOutput, signatureKey, SORTIE_MESSAGE, toRoot } from '../../hooks/verif/parse'
 import { addBase, baseFor, classify } from '../../hooks/verif/base'
-import { criteresKoText, panneQuestion, panneText, pannesOf, reportText, summaryLine } from '../../hooks/verif/report'
+import { criteresKoText, panneQuestion, panneText, pannesOf, reportText, summaryLine, vuePorte } from '../../hooks/verif/report'
 import { durationOf, fillSorties, glisse, projectArgv, purgeOutputs, refusPermission, runBase, runGate, timeoutFor, timeoutOf, type VerifIo } from '../../hooks/verif/runner'
 import { OSES, WINDOWS, native, type Os } from '../helpers/os'
 
@@ -654,6 +654,29 @@ describe('classify, addBase, baseFor', () => {
 })
 
 // ── Rapport ───────────────────────────────────────────────────────────────
+
+describe('vuePorte (v3.14)', () => {
+  const c = (id: string, outil: VerifEtatCommande['outil'], etat: VerifEtatCommande['etat'], note?: string): VerifEtatCommande => ({ id, outil, etat, dureeMs: 0, nouvelles: 0, preexistantes: 0, instables: 0, fichiers: 0, ...(note ? { note } : {}) })
+
+  test('rien : aucun fichier modifié, quoi qu’aient fait les commandes', () => {
+    expect(vuePorte(0, [c('lint', 'lint', 'saute', 'aucun fichier concerné')])).toBe('rien')
+    expect(vuePorte(0, [c('tsc', 'typage', 'ok')])).toBe('rien')
+    expect(vuePorte(0, [])).toBe('rien')
+  })
+
+  test('aveugle : toutes les commandes, hors score CRAP, sautées faute de fichier concerné', () => {
+    expect(vuePorte(2, [c('lint', 'lint', 'saute', 'aucun fichier concerné'), c('test', 'tests', 'saute', 'aucun fichier **/*.dart modifié'), c('crap', 'qualite', 'ok')])).toBe('aveugle')
+    expect(vuePorte(1, [c('lint', 'lint', 'saute', 'aucun fichier concerné'), c('crap', 'qualite', 'saute', 'aucun fichier analysable')])).toBe('aveugle')
+  })
+
+  test('a vu : une commande lancée, rouge ou en panne, ou sautée pour une autre raison ; aucune commande hors CRAP', () => {
+    expect(vuePorte(1, [c('lint', 'lint', 'saute', 'aucun fichier concerné'), c('tsc', 'typage', 'ok')])).toBeUndefined()
+    expect(vuePorte(1, [c('tsc', 'typage', 'ko')])).toBeUndefined()
+    expect(vuePorte(1, [c('tsc', 'typage', 'erreur')])).toBeUndefined()
+    expect(vuePorte(1, [c('codegen', 'generation', 'saute', 'pas de base')])).toBeUndefined()
+    expect(vuePorte(1, [c('crap', 'qualite', 'saute', 'aucun fichier analysable')])).toBeUndefined()
+  })
+})
 
 describe('reportText et summaryLine', () => {
   const etat = (c: Partial<VerifEtatCommande> & Pick<VerifEtatCommande, 'id' | 'etat'>): VerifEtatCommande => ({ outil: 'lint', dureeMs: 6000, nouvelles: 0, preexistantes: 0, instables: 0, fichiers: 0, ...c })

@@ -87,6 +87,11 @@ async function avantPorte(cx: CoffreNoteCx, flow: Flow, notes: string[]): Promis
   }
 }
 
+/** La porte de la note : l'état du journal, ou ce qu'une porte verte n'a pas vu (v3.14) ; rien sans porte. */
+function porteNote(verif: VerifJournal | undefined): { porte?: string } {
+  return verif ? { porte: verif.vue ?? verif.etat } : {}
+}
+
 /** L'entrée du rendu : rien que du calculé (flow, porte, critères, durée, coût, fichiers, papercuts, fiches), et la déclaration de noter. */
 function entreeNote(flow: Flow, lead: Lead, avant: Avant, verif: VerifJournal | undefined, gate: Gate | undefined, declare: NoteFlowDeclare | undefined): NoteFlowEntree {
   const fin = flow.endedAt ?? flow.startedAt
@@ -95,7 +100,7 @@ function entreeNote(flow: Flow, lead: Lead, avant: Avant, verif: VerifJournal | 
     date: dayKey(new Date(fin)),
     projet: flow.project,
     branche: flow.branch,
-    ...(verif ? { porte: verif.etat } : {}),
+    ...porteNote(verif),
     criteres: criteresDe(gate),
     duree: fmtDuration(fin - flow.startedAt),
     cout: euros(flowCost(flow, lead)),

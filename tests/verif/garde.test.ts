@@ -9,6 +9,7 @@ import {
   isTestFile,
   parseCriteres,
   parseVerdicts,
+  refusVerificateur,
   rehash,
   testerDenial,
   unfreeze,
@@ -243,6 +244,250 @@ describe('verifierBashAllowed', () => {
       expect(verifierBashAllowed(c, confirmees)).toBe(false)
     expect(verifierBashAllowed(undefined as unknown as string, confirmees)).toBe(false)
     expect(verifierBashAllowed('git diff', null as unknown as string[][])).toBe(true)
+  })
+})
+
+// ── Bash du vérificateur : variantes et lecteurs (v3.14) ─────────────────
+
+describe('verifierBashAllowed : variantes ciblées des commandes confirmées (v3.14)', () => {
+  // Les commandes confirmées telles que register.tsx les passe : argv et outil.
+  const cmds = [
+    { argv: ['dart', 'analyze', '--format=machine', '{fichiers}'], outil: 'typage' },
+    { argv: ['flutter', 'test', '--machine', '{fichiers}'], outil: 'tests' },
+    { argv: ['flutter', 'analyze', '--no-fatal-infos'], outil: 'lint' },
+    { argv: ['npx', 'tsc', '-p', 'tsconfig.json', '--noEmit'], outil: 'typage' },
+    { argv: ['npx', 'vitest', 'run', '{fichiers}'], outil: 'tests' },
+    { argv: ['/usr/local/bin/node', 'node_modules/vitest/vitest.mjs', 'related', '--run', '--reporter=json', '{fichiers}'], outil: 'tests' },
+    { argv: ['deno', 'test', '--allow-env', 'supabase/functions'], outil: 'tests' },
+    { argv: ['npm', 'run', 'test:contract'], outil: 'tests' },
+    { argv: ['dart', 'format', '--output=none', '--set-exit-if-changed', '{fichiers}'], outil: 'format' },
+    { argv: ['dart', 'run', 'build_runner', 'build'], outil: 'generation' },
+    { argv: ['sh', '-c', 'npm run lint'], outil: 'lint' },
+  ]
+  const racine = '/Users/moi/router_app'
+  const ok = (c: string) => verifierBashAllowed(c, cmds, racine)
+
+  test('même programme et sous-commande, chemins du dépôt et options : permis', () => {
+    for (const c of [
+      'flutter analyze',
+      'flutter analyze lib/features/gps',
+      'dart analyze lib/a.dart test/a_test.dart',
+      'dart analyze --fatal-infos lib',
+      'flutter test test/features/gps/a_test.dart',
+      'flutter test --machine --name "C1 : arrondit" test/a_test.dart',
+      'flutter test test\\features\\a_test.dart',
+      'flutter test /Users/moi/router_app/test/a_test.dart',
+      'npx tsc --noEmit',
+      'npx tsc -p tsconfig.app.json --noEmit',
+      'npx vitest run tests/a.test.ts -t C1',
+      '/usr/local/bin/node node_modules/vitest/vitest.mjs related --run src/a.ts',
+      'deno test supabase/functions/calc-route/core_test.ts',
+      'deno test --allow-env --allow-net supabase/functions',
+      'npm run test:contract -- --grep tokens',
+      'cmd /c flutter test test/a_test.dart',
+    ])
+      expect([c, ok(c)]).toEqual([c, true])
+  })
+
+  test('options qui écrivent, trichent ou ne rendent pas la main : refusées', () => {
+    for (const c of [
+      'flutter test --update-goldens test/a_test.dart',
+      'flutter test --coverage test/a_test.dart',
+      'flutter test --coverage-path=coverage/lcov.info',
+      'flutter test --file-reporter json:out.json',
+      'flutter analyze --write=out.txt',
+      'flutter analyze --watch',
+      'dart analyze --fix lib',
+      'npx vitest run -u',
+      'npx vitest run --update tests/a.test.ts',
+      'npx vitest run --watch',
+      'npx vitest run --outputFile=x.json',
+      'npx vitest run --coverage.reportsDirectory=cov',
+      'npx vitest run --ui',
+      'npx tsc --noEmit --build',
+      'npx tsc --noEmit --incremental',
+      'npx tsc --noEmit -w',
+      'deno test --allow-write supabase/functions',
+      'deno test -A supabase/functions',
+      'npm run test:contract -- -u',
+      'npx vitest run -uo x',
+    ])
+      expect([c, ok(c)]).toEqual([c, false])
+  })
+
+  test('chemins hors du dépôt refusés : .., absolu hors racine, ~', () => {
+    for (const c of ['flutter test ../autre/test/a_test.dart', 'flutter test test/../../x_test.dart', 'flutter test /etc/passwd', 'flutter test C:\\Windows\\x.dart', 'flutter test ~/x_test.dart', 'npx vitest run --config=../vitest.config.ts', 'npx vitest run --root=/tmp'])
+      expect([c, ok(c)]).toEqual([c, false])
+    // Sans racine connue, un chemin absolu ne passe pas.
+    expect(verifierBashAllowed('flutter test /Users/moi/router_app/test/a_test.dart', cmds)).toBe(false)
+    // Sous Windows, la racine se compare sans casse et avec \.
+    expect(verifierBashAllowed('flutter test C:\\Users\\Moi\\app\\test\\a_test.dart', cmds, 'C:\\Users\\moi\\App')).toBe(true)
+  })
+
+  test('autre programme ou sous-commande, garde retirée, format, génération, interpréteur : refusés', () => {
+    for (const c of [
+      'flutter build apk',
+      'flutter pub get',
+      'dart fix --apply',
+      'npx tsc -p tsconfig.app.json',
+      '/usr/local/bin/node node_modules/vitest/vitest.mjs related src/a.ts',
+      '/usr/local/bin/node node_modules/vitest/vitest.mjs bench',
+      'npm run deploy',
+      'npm run',
+      'npx vitest',
+      'dart format lib/a.dart',
+      'dart format --output=none lib/a.dart',
+      'dart run build_runner build --delete-conflicting-outputs',
+      'dart run tool/generate.dart',
+      'sh tool/deploy.sh',
+      'deno run supabase/functions/x.ts',
+      'flutter test test/a_test.dart; rm -rf lib',
+    ])
+      expect([c, ok(c)]).toEqual([c, false])
+    // La commande exacte d'un format ou d'une génération reste permise, comme avant.
+    expect(ok('dart run build_runner build')).toBe(true)
+    expect(ok('dart format --output=none --set-exit-if-changed lib/a.dart')).toBe(true)
+  })
+
+  test('une liste nue (sans outil) a ses variantes ; deux mots au moins', () => {
+    expect(verifierBashAllowed('npx vitest run tests/a.test.ts --reporter=json', [['npx', 'vitest', 'run', '{fichiers}']])).toBe(true)
+    expect(verifierBashAllowed('pytest tests/a.py', [['pytest', '{fichiers}']])).toBe(true)
+    expect(verifierBashAllowed('pytest -k C1 tests/a.py', [['pytest', '{fichiers}']])).toBe(false)
+  })
+})
+
+describe('verifierBashAllowed : lecteurs (v3.14)', () => {
+  const ok = (c: string) => verifierBashAllowed(c, [])
+
+  test('rg, find, jq, diff, cmp, stat, file, sort, uniq, cut, tr, plutil -lint et -p : permis', () => {
+    for (const c of [
+      'rg -n Promo components',
+      "rg -n --glob '*.dart' 'Code expiré' lib",
+      'rg --replace X Promo lib',
+      'find lib -name *_test.dart',
+      'find . -type f -newer pubspec.yaml',
+      "jq '.scripts' package.json",
+      'jq -f filtres/a.jq data.json',
+      'diff a.txt b.txt',
+      'cmp a.bin b.bin',
+      'stat pubspec.yaml',
+      'file ios/Runner/Info.plist',
+      'sort -u liste.txt',
+      'uniq -c liste.txt',
+      'cut -d , -f 1 data.csv',
+      'tr a b',
+      'plutil -lint ios/Runner/Info.plist',
+      'plutil -lint -s ios/Runner/Info.plist',
+      'plutil -p ios/Runner/Info.plist',
+    ])
+      expect([c, ok(c)]).toEqual([c, true])
+  })
+
+  test('leurs options dangereuses : refusées', () => {
+    for (const c of [
+      'rg --pre cat Promo lib',
+      'rg --pre=./x.sh Promo lib',
+      'find . -name a -exec rm {} +',
+      'find . -execdir sh -c x',
+      'find . -ok rm',
+      'find . -okdir rm',
+      'find . -name a -delete',
+      'find . -fprint out.txt',
+      'find . -fprintf out.txt %p',
+      'find . -fls out.txt',
+      'jq -f /tmp/x.jq data.json',
+      'jq --from-file ../x.jq data.json',
+      'file -C -m magic',
+      'sort -o out.txt liste.txt',
+      'sort -uo out.txt liste.txt',
+      'sort --output=out.txt liste.txt',
+      'sort --compress-program=sh liste.txt',
+      'uniq liste.txt sortie.txt',
+      'plutil -convert xml1 Info.plist',
+      'plutil -replace CFBundleVersion -string 2 Info.plist',
+      'plutil -lint -o x Info.plist',
+      'plutil Info.plist',
+    ])
+      expect([c, ok(c)]).toEqual([c, false])
+  })
+
+  test('git rev-parse, branch en lecture, worktree list : permis ; une branche créée ou supprimée : refusée', () => {
+    for (const c of ['git rev-parse HEAD', 'git rev-parse --show-toplevel', 'git branch', 'git branch --show-current', 'git branch -a', 'git branch --list', 'git branch -vv', 'git worktree list', 'git worktree list --porcelain'])
+      expect([c, ok(c)]).toEqual([c, true])
+    for (const c of ['git branch nouvelle', 'git branch -d vieille', 'git branch -m a b', 'git branch --list feat', 'git worktree add ../x', 'git worktree remove x', 'git worktree prune'])
+      expect([c, ok(c)]).toEqual([c, false])
+  })
+
+  test('gh en lecture seule : pr, issue, run en lecture ; api en GET sans champ ni corps', () => {
+    for (const c of [
+      'gh pr view 12',
+      'gh pr view 12 --comments',
+      'gh pr list --state open',
+      'gh pr diff 12',
+      'gh pr checks 12',
+      'gh issue view 1046',
+      'gh issue list --milestone BETA',
+      'gh run view 123 --log-failed',
+      'gh run list --limit 5',
+      'gh api repos/moi/app/actions/runners',
+      'gh api -X GET repos/moi/app/pulls',
+      'gh api --method=GET repos/moi/app/pulls --paginate',
+      'gh api -XGET repos/moi/app',
+      "gh api repos/moi/app/pulls --jq '.[].title'",
+    ])
+      expect([c, ok(c)]).toEqual([c, true])
+    for (const c of [
+      'gh pr merge 12',
+      'gh pr create --fill',
+      'gh pr checkout 12',
+      'gh pr view 12 --web',
+      'gh pr checks 12 --watch',
+      'gh issue create -t x',
+      'gh issue close 12',
+      'gh run rerun 123',
+      'gh run watch 123',
+      'gh api -X POST repos/moi/app/issues',
+      'gh api --method DELETE repos/moi/app/git/refs/heads/x',
+      'gh api --method=PATCH repos/moi/app',
+      'gh api -XPUT repos/moi/app/x',
+      'gh api repos/moi/app/issues -f title=x',
+      'gh api repos/moi/app/issues -F title=x',
+      'gh api repos/moi/app/issues -ftitle=x',
+      'gh api repos/moi/app/issues --field title=x',
+      'gh api repos/moi/app/issues --raw-field title=x',
+      'gh api repos/moi/app/issues --input corps.json',
+      'gh api graphql -f query=x',
+      "gh api -H 'X-HTTP-Method-Override: DELETE' repos/moi/app",
+      'gh repo delete moi/app',
+      'gh secret set X',
+    ])
+      expect([c, ok(c)]).toEqual([c, false])
+  })
+
+  test('enchaînements, redirections et substitutions toujours refusés, même avec un lecteur nouveau', () => {
+    for (const c of ['rg x lib | sh', 'find . -name a > liste.txt', 'docker exec -i db psql -U postgres < test.sql', 'jq . a.json && rm a.json', 'gh api $(echo repos/x)', 'ruby -ryaml -e 1', 'docker exec db psql -f /x.sql'])
+      expect([c, ok(c)]).toEqual([c, false])
+  })
+})
+
+describe('refusVerificateur (v3.14)', () => {
+  test('liste les commandes confirmées, explique {fichiers} et la variante ciblée, rappelle les lectures', () => {
+    const t = refusVerificateur([
+      { argv: ['dart', 'analyze', '--format=machine', '{fichiers}'], outil: 'typage' },
+      { argv: ['flutter', 'test', '--machine', '{fichiers}'], outil: 'tests' },
+    ])
+    expect(t).toMatch(/^revo-flow : commande refusée, le vérificateur est en lecture seule\./)
+    expect(t).toContain('Commandes confirmées du flow (« {fichiers} » = un ou plusieurs chemins du dépôt) :\n- dart analyze --format=machine {fichiers}\n- flutter test --machine {fichiers}')
+    expect(t).toMatch(/Une variante ciblée d’une commande de lint, de typage ou de tests passe aussi : même programme et sous-commande/)
+    expect(t).toMatch(/--update-goldens/)
+    expect(t).toMatch(/Lectures : git diff.*rg, find, jq.*gh api en GET/)
+    expect(t.split('\n').length).toBeLessThanOrEqual(6)
+  })
+
+  test('sans commande confirmée : seules les lectures ; entrées illisibles ignorées', () => {
+    expect(refusVerificateur([])).toMatch(/Aucune commande confirmée pour ce flow : seules les lectures passent\./)
+    expect(refusVerificateur(null as never)).toMatch(/Aucune commande confirmée/)
+    expect(refusVerificateur([[], { argv: 'x' } as never, ['npx', 'tsc', '--noEmit']])).toContain('- npx tsc --noEmit')
   })
 })
 

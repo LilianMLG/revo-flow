@@ -30,6 +30,7 @@ import {
   poidsArgument,
   projetDuRemote,
   questionLivraison,
+  questionPorte,
   repoPour,
   urlDansListeMr,
   urlDeMr,
@@ -186,9 +187,18 @@ async function corpsDeLivraison(cx: LivraisonCx, ops: OpsForge, rapport: string)
   return { texteRapport, corps, fichierCorps }
 }
 
-/** La livraison peut-elle être proposée pour ce flow ? */
+/** La livraison peut-elle être proposée pour ce flow ? Vérifié, porte aveugle comprise (v3.14) ; rien à pousser sans fichier modifié. */
 const livrable = (cx: LivraisonCx, flow: Flow, verif: VerifJournal | undefined, g: Gate | undefined, rapport: string | undefined): g is Gate =>
-  cx.opts.livraison && !!g && !flow.isStopped && verif?.etat === 'verifie' && !!rapport
+  cx.opts.livraison && !!g && !flow.isStopped && verif?.etat === 'verifie' && verif.vue !== 'rien' && !!rapport
+
+/** L'URL de la PR ou de la MR : celle déjà ouverte, sinon celle que la forge crée ; l'étape et sa sortie si la création échoue. */
+async function demandeOuverte(cx: LivraisonCx, racine: string, ops: OpsForge, ouverte: string | undefined, o: Parameters<OpsForge['creer']>[0]): Promise<{ url: string } | { etape: string; sortie: string }> {
+  if (ouverte) return { url: ouverte }
+  const creation = await commande(cx, racine, ops.creer(o), 60_000)
+  const url = ops.lireUrl(creation.stdout) ?? ops.lireUrl(creation.sortie)
+  if (creation.ok && url) return { url }
+  return { etape: `${ops.cli} ${ops.nom.toLowerCase()} create`, sortie: creation.sortie }
+}
 
 /**
  * La livraison d'un flow vérifié sur GitHub (PR, gh) ou GitLab (MR, glab, auto-hébergé compris) : sur l'accord de
@@ -230,7 +240,7 @@ export async function livrer(cx: LivraisonCx, flow: Flow, verif: VerifJournal | 
   const description = await corpsDeLivraison(cx, ops, rapport)
   if (!description) return
   const { texteRapport, corps, fichierCorps } = description
-  const q = questionLivraison({ nom: ops.nom, titre: flow.title, branche, nouvelle, base, fichiers, dejaSales, horsOutils, enAvance, ...(ouverte ? { prExistante: ouverte } : {}) })
+  const q = questionPorte(questionLivraison({ nom: ops.nom, titre: flow.title, branche, nouvelle, base, fichiers, dejaSales, horsOutils, enAvance, ...(ouverte ? { prExistante: ouverte } : {}) }), verif?.vue === 'aveugle')
   const { answer } = await cx.askHow(q.question, q.options, { headless: LIVRER_NON, dismissed: LIVRER_NON })
   if (answer === LIVRER_NON || !q.options.includes(answer)) return
   const echec = (etape: string, sortie: string) =>
@@ -248,12 +258,9 @@ export async function livrer(cx: LivraisonCx, flow: Flow, verif: VerifJournal | 
   const push = await git(['push', ...(amont ? [] : ['-u']), 'origin', `${branche}:${cible}`], 180_000)
   if (!push.ok) return echec(`git push origin ${branche}:${cible}`, push.sortie)
   const brouillon = answer === LIVRER_BROUILLON
-  let url = ouverte
-  if (!url) {
-    const creation = await commande(cx, racine, ops.creer({ base, branche: cible, titre: flow.title, fichier: fichierCorps, texte: corps.texte, brouillon, ...(repo ? { repo } : {}) }), 60_000)
-    url = ops.lireUrl(creation.stdout) ?? ops.lireUrl(creation.sortie)
-    if (!creation.ok || !url) return echec(`${ops.cli} ${ops.nom === 'MR' ? 'mr' : 'pr'} create`, creation.sortie)
-  }
+  const ouverture = await demandeOuverte(cx, racine, ops, ouverte, { base, branche: cible, titre: flow.title, fichier: fichierCorps, texte: corps.texte, brouillon, ...(repo ? { repo } : {}) })
+  if (!('url' in ouverture)) return echec(ouverture.etape, ouverture.sortie)
+  const url = ouverture.url
   // Sous Windows, le suivi de /ship ne démarre pas : le rapport et le message de fin ne le promettent pas.
   const windows = await cx.isWindows()
   if (texteRapport) await cx.fs.write(rapport, `${texteRapport.trimEnd()}\n${ligneRapport(url, cible, brouillon, !!ouverte, ops.nom, windows)}`).catch(cx.avale('livraison.rapport'))
