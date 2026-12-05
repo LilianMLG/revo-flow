@@ -1,5 +1,5 @@
 /**
- * Le cœur du mod : commande /revo-flow, outils plan, step, cache, verif et papercut, suivi des agents (lancement, attente, relance, arrêt,
+ * Le cœur du mod : commande /revo-flow, outils plan, step, cache, verif, papercut et gout, suivi des agents (lancement, attente, relance, arrêt,
  * agent qui semble bloqué), vérification du flow (commandes confirmées, base de référence, porte de fin, tests gelés, vérificateur) et rendu
  * du panneau.
  */
@@ -39,6 +39,7 @@ import { cacheCommand, syncBuilders, type CommandeCx } from './cache/commande'
 import {
   CACHE_TOOL,
   EMPTY,
+  GOUT_TOOL,
   MODELS,
   PAPERCUT_TOOL,
   PLAN_TOOL,
@@ -131,6 +132,8 @@ import { agentPapercuts, creePapercutsEtat, papercutTool, papercutsCommand, rear
 import { offerResume, repriseConsignes, type RepriseCx } from './flux/reprise-io'
 import { agentCoffre, coffreDoctor, coffreTool, creeCoffreEtat, horsTrajectoire, startCoffre, type CoffreAppel, type CoffreCx } from './flux/coffre-io'
 import { finCoffre, type CoffreNoteCx } from './flux/coffre-note-io'
+import { goutCommand, goutTool, startGout, type GoutCx } from './flux/gout-io'
+import { bilanCommand, type BilanCx } from './flux/bilan-io'
 import { errText, relTo, text } from './util'
 
 type $ = EngineInterface
@@ -477,7 +480,29 @@ async function registerTools($: $) {
   if (opts.verif !== 'off') await registerVerifTool($)
   if (opts.verif !== 'off' && opts.mobile !== 'off') await registerMobileTool($)
   if (opts.papercuts) await registerPapercutTool($)
+  await registerGoutTool($)
   await registerCoffreTool($)
+}
+
+/** L'outil gout (v3.13) : l'orchestrateur note chaque refus de l'utilisateur et son pourquoi, rappelés aux flows suivants. */
+async function registerGoutTool($: $) {
+  await $.tool.register({
+    name: 'gout',
+    description:
+      'revo-flow, réservé à l’orchestrateur : le goût de l’utilisateur. Appelle-le dès que l’utilisateur refuse ou fait refaire un résultat (« non », « refais », « pas comme ça », PR refusée, maquette rejetée) : action noter, ce qui a été refusé (refus), pourquoi en une phrase (pourquoi), et la règle qui s’en dégage si elle est claire (regle : « toujours … » ou « jamais … »). Sans secret. Le goût est gardé pour le projet (ou pour tous les projets avec portee global) et rappelé au début des flows suivants.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['noter'] },
+        refus: { type: 'string', description: 'Ce qui a été refusé ou fait refaire (300 caractères au plus)' },
+        pourquoi: { type: 'string', description: 'Pourquoi, en une phrase' },
+        regle: { type: 'string', description: 'Facultatif : la règle qui s’en dégage, « toujours … » ou « jamais … »' },
+        portee: { type: 'string', enum: ['projet', 'global'], description: 'projet (défaut) : ce dépôt seulement ; global : tous les projets' },
+      },
+      required: ['action', 'refus', 'pourquoi'],
+    },
+    isDeferred: false,
+  })
 }
 
 /** L'outil coffre (v3.9) : seulement avec au moins un chemin de coffre ; sans, les outils sont ceux de la 3.8.0. */
@@ -1138,6 +1163,36 @@ function porteCx($: $): PorteCx {
   }
 }
 
+/** La version de revo-flow, lue dans .claude-plugin/plugin.json ; undefined si illisible. */
+async function lireVersion($: $): Promise<string | undefined> {
+  const manifest = await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`).then(t => (typeof t === 'string' ? t : undefined), () => undefined)
+  return pluginVersion(manifest)
+}
+
+type FluxCx = ReturnType<typeof fluxCx>
+
+/** Les sous-commandes qui lisent le projet courant : papercuts [clear], steward, bilan [n], gout [clear]. */
+const SOUS_COMMANDES: { re: RegExp; nom: string; run: (cx: FluxCx, m: RegExpExecArray) => Promise<string> }[] = [
+  { re: /^papercuts(?:\s+(clear))?$/, nom: 'papercuts', run: (cx, m) => papercutsCommand(cx, m[1] === 'clear') },
+  { re: /^steward$/, nom: 'steward', run: cx => stewardCommand(cx) },
+  { re: /^bilan(?:\s+(\d+))?$/, nom: 'bilan', run: (cx, m) => bilanCommand(cx, m[1]) },
+  { re: /^go[uû]t(?:\s+(clear))?$/, nom: 'gout', run: (cx, m) => goutCommand(cx, m[1] === 'clear') },
+]
+
+/** Le texte d'une sous-commande de SOUS_COMMANDES, l'erreur dite en texte ; undefined si `word` n'en est pas une. */
+async function sousCommande($: $, word: string): Promise<string | undefined> {
+  for (const s of SOUS_COMMANDES) {
+    const m = s.re.exec(word)
+    if (!m) continue
+    try {
+      return await s.run(fluxCx($), m)
+    } catch (err) {
+      return `revo-flow ${s.nom} : ${errText(err)}`
+    }
+  }
+  return undefined
+}
+
 /** Les graphes du cache : les accès de store.ts et l'état gardé ici. */
 const cacheIo = ($: $) => ({ io: ioOf($), cache: cacheEtat, now: () => $.clock.now(), avale })
 
@@ -1145,7 +1200,7 @@ const cacheIo = ($: $) => ({ io: ioOf($), cache: cacheEtat, now: () => $.clock.n
  * Les accès des modules du flow (cache/flux.ts, cache/commande.ts, flux/*) au moteur et à l'état de ce module, en plus de ceux de la
  * porte : comme porteCx, ces modules ne reçoivent jamais `$`. Les atoms ne se lisent et ne s'écrivent qu'ici.
  */
-function fluxCx($: $): PorteCx & CommandeCx & LivraisonCx & JournalCx & PapercutsCx & RepriseCx & CoffreCx & CoffreNoteCx {
+function fluxCx($: $): PorteCx & CommandeCx & LivraisonCx & JournalCx & PapercutsCx & RepriseCx & CoffreCx & CoffreNoteCx & GoutCx & BilanCx {
   return {
     ...porteCx($),
     opts,
@@ -1165,6 +1220,7 @@ function fluxCx($: $): PorteCx & CommandeCx & LivraisonCx & JournalCx & Papercut
     majStats: change => update($, cacheStatsA, change),
     ouvreCache: () => update($, cacheOpenA, () => true),
     majPapercuts: change => update($, papercutsA, change),
+    version: () => lireVersion($),
     complete: init => $.model.complete(init),
     askOr: (question, options, fallback) => askOr($, question, options, fallback),
     notify: message => notify($, message),
@@ -1944,8 +2000,8 @@ export const register: Register = (on, options) => {
     await $.command.register({
       name: 'revo-flow',
       description:
-        'revo-flow <demande> : l’orchestrateur lit les specs, fait le plan, répartit les tâches entre des sous-agents et suit chacun dans le panneau · statut · panneau · stop · historique [n] : les derniers flows, leur coût et le bilan par modèle · papercuts [clear] : ce qui a gêné les agents sur ce projet · steward : les règles maison des PR (.claude/skills/steward/SKILL.md) tirées de ce que revo-flow a appris · cache [projet | build [feature | --top N | --tout] | clear [feature] | mot-clé] : le graphe et les fiches de features du projet',
-      argumentHint: '<demande> | statut | panneau | stop | historique [n] | papercuts [clear] | steward | cache [projet | build [feature|--top N|--tout] | clear [feature] | mot-clé]',
+        'revo-flow <demande> : l’orchestrateur lit les specs, fait le plan, répartit les tâches entre des sous-agents et suit chacun dans le panneau · statut · panneau · stop · historique [n] : les derniers flows, leur coût et le bilan par modèle · papercuts [clear] : ce qui a gêné les agents sur ce projet · steward : les règles maison des PR (.claude/skills/steward/SKILL.md) tirées de ce que revo-flow a appris · bilan [n] : les n derniers flows du projet (30 par défaut), solides ou non, les échecs qui reviennent et le score par version · gout [clear] : le goût de l’utilisateur, tiré de ses refus · cache [projet | build [feature | --top N | --tout] | clear [feature] | mot-clé] : le graphe et les fiches de features du projet',
+      argumentHint: '<demande> | statut | panneau | stop | historique [n] | papercuts [clear] | steward | bilan [n] | gout [clear] | cache [projet | build [feature|--top N|--tout] | clear [feature] | mot-clé]',
       // statut, panneau, stop et cache répondent tout de suite, même pendant un tour ; une nouvelle demande part
       // par prompt.submit, qui attend de toute façon que la session soit libre.
       immediate: true,
@@ -1982,29 +2038,12 @@ export const register: Register = (on, options) => {
 
     if (!args || word === 'statut' || word === 'status') return { text: statusText(flow) }
     if (word === 'doctor') return { text: await doctorCommand($) }
-    if (word === 'version') {
-      const manifest = await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`).then(t => (typeof t === 'string' ? t : undefined), () => undefined)
-      return { text: versionText(pluginVersion(manifest)) }
-    }
+    if (word === 'version') return { text: versionText(await lireVersion($)) }
     const hist = /^(historique|history)(?:\s+(\d+))?$/.exec(word)
     if (hist) return { text: historyText(await $.store.get(JOURNAL_KEY), hist[2] ? Math.max(1, Number(hist[2])) : 10) }
-    // `papercuts` / `papercuts clear` (v3.7) : les papercuts signalés sur le projet courant, ou leur effacement après confirmation.
-    const pc = /^papercuts(?:\s+(clear))?$/.exec(word)
-    if (pc) {
-      try {
-        return { text: await papercutsCommand(fluxCx($), pc[1] === 'clear') }
-      } catch (err) {
-        return { text: `revo-flow papercuts : ${errText(err)}` }
-      }
-    }
-    // `steward` : les règles maison de .claude/skills/steward/SKILL.md (suivi de /ship, PR Steward), écrites après confirmation.
-    if (word === 'steward') {
-      try {
-        return { text: await stewardCommand(fluxCx($)) }
-      } catch (err) {
-        return { text: `revo-flow steward : ${errText(err)}` }
-      }
-    }
+    // `papercuts [clear]` (v3.7), `steward`, `bilan [n]` et `gout [clear]` (v3.13) : ce que revo-flow sait du projet courant.
+    const sous = await sousCommande($, word)
+    if (sous !== undefined) return { text: sous }
     if (word === 'stop') {
       let isStopped = false
       if (flow?.agents.some(a => a.status === 'running')) {
@@ -2093,6 +2132,8 @@ export const register: Register = (on, options) => {
     const brief = await startFlowCache(fluxCx($), String(now), args).catch(avale('cache.brief'))
     // Les papercuts connus du projet (v3.7), 5 au plus, avec le brief du cache ; le compte du panneau repart de zéro pour ce flow.
     const papercutsNote = await startPapercuts(fluxCx($), String(now)).catch(avale('papercuts.depart'))
+    // Le goût de l'utilisateur (v3.13) : ses refus passés, global puis projet ; [] sans goût.
+    const goutNote = await startGout(fluxCx($)).catch(avale('gout.depart', []))
     // Le coffre Obsidian (v3.9) : [] sans coffre ; son bloc va entre le brief du cache et les papercuts.
     const coffreNote = await startCoffre(fluxCx($), args, String(now))
     // Les commandes de vérification du projet (confirmées une fois), puis la base de référence en fond ; jamais bloquant.
@@ -2111,6 +2152,7 @@ export const register: Register = (on, options) => {
         ...(brief ? [brief] : []),
         ...coffreNote,
         ...(papercutsNote ? [papercutsNote] : []),
+        ...goutNote,
         ...(verifNote ? [verifNote] : []),
       ],
     }
@@ -2513,6 +2555,11 @@ export const register: Register = (on, options) => {
       return { result: `revo-flow papercut : ${errText(err)}` as never }
     }
   }).catch(() => avale('hook.papercut', { result: 'revo-flow papercut : indisponible pour l’instant ; continue ta tâche.' as never })('plantage du hook, erreur non transmise'))
+
+  // L'outil gout (v3.13) : goutTool ne lève jamais, l'erreur est dite en texte.
+  on('tool.call', { tool: GOUT_TOOL }, async ($, e) => ({ result: (await goutTool(fluxCx($), e as unknown as Record<string, unknown> & { agentId?: string })) as never })).catch(() =>
+    avale('hook.gout', { result: 'revo-flow gout : indisponible pour l’instant ; continue.' as never })('plantage du hook, erreur non transmise'),
+  )
 
   // L'outil coffre (v3.9) : coffreTool ne lève jamais, l'erreur est dite en texte.
   on('tool.call', { tool: COFFRE_TOOL }, async ($, e) => ({ result: (await coffreTool(fluxCx($), e as unknown as CoffreAppel)) as never })).catch(() =>

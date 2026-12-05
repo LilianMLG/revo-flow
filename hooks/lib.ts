@@ -12,6 +12,8 @@ export const CACHE_TOOL = `mcp__${PLUGIN}__cache`
 export const VERIF_TOOL = `mcp__${PLUGIN}__verif`
 /** L'outil des papercuts (v3.7) : un sous-agent signale ce qui le gêne (commande, doc, outil). */
 export const PAPERCUT_TOOL = `mcp__${PLUGIN}__papercut`
+/** L'outil du goût (v3.13) : l'orchestrateur note un refus de l'utilisateur et son pourquoi. */
+export const GOUT_TOOL = `mcp__${PLUGIN}__gout`
 /** Le type d'agent du vérificateur (lot 2) : lecture seule, enregistré par register.tsx. */
 export const VERIFIER_TYPE = `${PLUGIN}:verifier`
 
@@ -621,7 +623,8 @@ export function leadBrief(withCache: boolean, withVerif = true, withCrap = true,
    Vérification : donne des critères d'acceptation (criteres, 1 à 8, chacun vérifiable par une commande ou un test) quand la demande s'y prête. Un critère que le vérificateur ne peut pas rejouer (banc externe, recette manuelle, service absent) finira « non vérifiable » : qu'une commande, un test nommé ou la preuve web ou mobile le tranche. Avec des critères, à toi de juger s'il faut un testeur (un agent dont toutes les tâches sont de type test, au moins du niveau des implémenteurs : il écrit les tests à partir des critères et des interfaces, revo-flow les gèle à sa fin) et un vérificateur (type ${VERIFIER_TYPE}, sonnet medium, lecture seule : il juge chaque critère avec une preuve exécutée, après les autres ; lance-le avec l’outil Agent comme les autres, même en arrière-plan : sa preuve à l'exécution, web ou mobile, se suit en direct dans le panneau et sur l'appareil ; ne juge jamais les critères toi-même à sa place).${archi}${legerTexte} Un gros flow (beaucoup de fichiers, plusieurs agents) mérite aussi une revue (/code-review) avant de conclure.`)}
 3. Exécution : lance chaque agent avec l'outil Agent (description = son nom exact), dans un même message quand ils sont indépendants ; prompt = sa mission et le contexte utile (fichiers, conventions, contraintes, ce que font les autres). revo-flow ajoute lui-même son modèle, son effort, sa liste de tâches${cache(` et l'extrait de fiche du cache qui le concerne : ajoute seulement ce qui manque (pièges transverses, décisions)`)} ; ne les recopie pas.
 ${end}${cache(`. Puis, pour chaque feature touchée, ${CACHE_TOOL} action « apprendre » (feature, titre, alias, resume, flux, entrees, fichiers et rôles, pièges, corrections de ce que le cache disait de faux) ; pour une fiche seulement périmée et toujours juste, action « rafraichir » (feature, fichiers relus)`)}. Conclus par une synthèse courte.
-Ne fais pas toi-même les tâches confiées aux sous-agents. Pas de commit, de push ni de MR sans que l'utilisateur le demande : à la fin d'un flow vérifié, revo-flow lui propose lui-même la PR, ne la propose pas toi-même.`
+Ne fais pas toi-même les tâches confiées aux sous-agents. Pas de commit, de push ni de MR sans que l'utilisateur le demande : à la fin d'un flow vérifié, revo-flow lui propose lui-même la PR, ne la propose pas toi-même.
+Goût de l'utilisateur : transmets le goût ci-dessous (refus passés), s'il y en a, aux agents qui produisent du visible (texte, UI, doc). Chaque fois que l'utilisateur refuse ou fait refaire un résultat (« non », « refais », « pas comme ça », PR refusée, maquette rejetée), appelle ${GOUT_TOOL} action noter : ce qui est refusé, pourquoi en une phrase, la règle « toujours … » ou « jamais … » si elle se dégage, sans secret.`
 }
 
 /** Le rôle de l'orchestrateur, cache compris (l'option par défaut). */

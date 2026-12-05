@@ -2,7 +2,8 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { enClair, fichiersRapport, rapportMarkdown, type RapportInput } from '../hooks/rapport'
+import { bilanDuRapport, enClair, fichiersRapport, rapportMarkdown, type RapportInput } from '../hooks/rapport'
+import { lireRapport } from '../hooks/bilan'
 import type { StatusEntry } from '../hooks/cache/store'
 import type { EtatGit } from '../hooks/livraison'
 import { cheminRapport, coffreField } from '../hooks/flux/journal-io'
@@ -825,4 +826,86 @@ test('fichiersRapport : les chemins marqués sont comparés à git relatifs à l
   expect(r.identiques).toBe(0)
   const ecarte = fichiersRapport({ entries: win, racine: 'c:\\dev\\app', git: gitDe([]) })
   expect(ecarte).toEqual({ fichiers: [], identiques: 1, indisponible: false })
+})
+
+// ── Le bloc revo-flow:bilan (v3.13) ──────────────────────────────────────
+
+const VERT: VerifJournal = { etat: 'verifie', tentatives: 1, premierRouge: false, nouvelles: 0, preexistantes: 0, dureeMs: 9_000, triches: 0 }
+const commande = (id: string, outil: string, etat: string, note?: string) => ({ id, outil, etat, dureeMs: 1, nouvelles: 0, preexistantes: 0, instables: 0, fichiers: 0, ...(note ? { note } : {}) }) as never
+const porteDe = (...commandes: never[]) => ({ resultat: { etat: 'vert' as const, le: 'x', dureeMs: 1, commandes, erreurs: [] } })
+/** La dernière ligne du rapport, et le JSON qu'elle porte. */
+const blocDe = (md: string) => {
+  const last = md.trimEnd().split('\n').at(-1)!
+  return { last, json: JSON.parse(/^<!-- revo-flow:bilan (\{.*\}) -->$/.exec(last)?.[1] ?? 'null') as Record<string, unknown> }
+}
+
+test('rapportMarkdown : le bloc revo-flow:bilan est la dernière ligne, une seule, invisible, et porte le bilan du flow', () => {
+  const md = rapportMarkdown({
+    ...BASE,
+    version: '3.13.0',
+    verif: { ...VERT, triches: 2 },
+    porte: porteDe(commande('typecheck', 'typage', 'ok'), commande('crap', 'qualite', 'saute', 'aucun fichier analysable')),
+    criteres: [{ id: 'C1', texte: 'a' }, { id: 'C2', texte: 'b' }, { id: 'C3', texte: 'c' }, { id: 'C4', texte: 'd' }],
+    verdicts: [{ id: 'C1', verdict: 'ok', preuve: '' }, { id: 'C2', verdict: 'non-verifiable', preuve: '' }, { id: 'C3', verdict: 'ko', preuve: '' }],
+    archi: { verdict: 'ok' },
+    mobile: { etat: 'arrete', captures: [] } as never,
+  })
+  const { last, json } = blocDe(md)
+  expect(md.match(/revo-flow:bilan/g)).toHaveLength(1)
+  expect(md.endsWith(`${last}\n`)).toBe(true)
+  expect(json).toEqual({
+    v: 1,
+    version: '3.13.0',
+    projet: 'ui-vel',
+    fin: new Date(NOW + 192_000).toISOString(),
+    leger: false,
+    porte: 'verte',
+    porteAveugle: false,
+    criteres: { total: 4, ok: 1, ko: 1, nonVerifiable: 1, sansVerdict: 1 },
+    archi: 'conforme',
+    triches: 2,
+    preuve: { mobile: 'ratee' },
+    agents: 2,
+    coutUsd: 1.8,
+  })
+  // Les sections d'avant ne changent pas : le bloc vient après « Durée, coût et tokens ».
+  expect(md.indexOf('## Durée, coût et tokens')).toBeLessThan(md.indexOf('<!-- revo-flow:bilan'))
+})
+
+test('bilanDuRapport : porte absente, rouge, acceptée ou observée ; aveugle sans fichier ou sans commande concernée ; léger ; preuve web', () => {
+  const b = (over: Partial<RapportInput>) => bilanDuRapport({ ...BASE, ...over })
+  // Sans porte ni version : porte absente, pas de champ version ; trois fichiers vus, donc pas aveugle.
+  expect(b({})).toMatchObject({ porte: 'absente', porteAveugle: false, archi: 'absente', triches: 0, preuve: {} })
+  expect('version' in b({})).toBe(false)
+  expect(b({ verif: { ...VERT, etat: 'non-verifie' } }).porte).toBe('rouge')
+  expect(b({ verif: { ...VERT, etat: 'non-verifie', accepte: true } }).porte).toBe('acceptee')
+  expect(b({ verif: { ...VERT, etat: 'non-verifie' }, porte: { accepte: true } }).porte).toBe('acceptee')
+  expect(b({ verif: { ...VERT, etat: 'observe' } }).porte).toBe('absente')
+  expect(b({ verif: { ...VERT, etat: 'off' } }).porte).toBe('absente')
+  // Aveugle : aucun fichier vu, ou toutes les commandes (hors score CRAP) sautées faute de fichier concerné.
+  expect(b({ entries: [] }).porteAveugle).toBe(true)
+  const sautees = porteDe(commande('lint', 'lint', 'saute', 'aucun fichier concerné'), commande('test', 'tests', 'saute', 'aucun fichier **/*.dart modifié'), commande('crap', 'qualite', 'ok'))
+  expect(b({ verif: VERT, porte: sautees }).porteAveugle).toBe(true)
+  const uneLancee = porteDe(commande('lint', 'lint', 'saute', 'aucun fichier concerné'), commande('test', 'tests', 'ok'))
+  expect(b({ verif: VERT, porte: uneLancee }).porteAveugle).toBe(false)
+  // Mode léger : sans revue d'architecture, « leger » ; une revue terminée sans verdict (passée) compte absente.
+  expect(b({ flow: { ...FLOW, leger: true } }).archi).toBe('leger')
+  expect(b({ flow: { ...FLOW, leger: true } }).leger).toBe(true)
+  expect(b({ archi: { verdict: 'passee' } }).archi).toBe('absente')
+  expect(b({ archi: { verdict: 'non-verifiable' } }).archi).toBe('ko')
+  // Preuve web : ok avec une capture, ratée sans ; non demandée, absente.
+  const web = (captures: string[], etat = 'arrete') => b({ web: { etat, captures } as WebView }).preuve
+  expect(web(['/s/capture-1.png'])).toEqual({ web: 'ok' })
+  expect(web([])).toEqual({ web: 'ratee' })
+  expect(web([], 'non-demande')).toEqual({})
+})
+
+test('rapportMarkdown : un « -- » du projet n’ouvre ni ne ferme le commentaire ; lireRapport relit le bloc tel quel', () => {
+  const md = rapportMarkdown({ ...BASE, flow: { ...FLOW, project: 'ui--vel-->' }, version: '3.13.0' })
+  const { last } = blocDe(md)
+  expect(last.slice(4, -3)).not.toContain('--')
+  const lu = lireRapport(md)
+  expect(lu?.projet).toBe('ui--vel-->')
+  expect(lu?.version).toBe('3.13.0')
+  expect(lu?.titre).toBe('Code promo panier')
 })

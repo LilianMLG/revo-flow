@@ -35,6 +35,8 @@ export type JournalCx = {
   /** Ce que git disait à la fin du flow (relevé par finishFlow) ; null : git indisponible. Absent : la liste des outils, sans mention. */
   etatGit?(flowId: string): Promise<GitFlow>
   papercuts: PapercutsEtat
+  /** La version de revo-flow (plugin.json) pour le bloc revo-flow:bilan du rapport (v3.13) ; undefined si illisible. */
+  version?(): Promise<string | undefined>
   /** Garde la trace d'une erreur avalée par un `.catch` (doctor la montre) ; rend undefined, ou le repli. */
   avale: Avale
   opts: { papercuts: boolean; budget: string; garde?: string }
@@ -184,10 +186,17 @@ export async function writeRapport(
     ...(await gitDuRapport(cx, flow)),
     ...papercuts,
     coffre: await coffreP.catch(() => undefined),
+    ...(await versionDuRapport(cx)),
   })
   await cx.fs.write(path, text)
   await gardeRapport(cx, flow.id, path)
   return path
+}
+
+/** La version de revo-flow pour le rapport ; rien si le contexte ne sait pas la lire ou si plugin.json est illisible. */
+async function versionDuRapport(cx: JournalCx): Promise<{ version?: string }> {
+  const version = await cx.version?.().catch(cx.avale('rapport.version'))
+  return version ? { version } : {}
 }
 
 /** L'heure de fin du flow, sinon maintenant. */
