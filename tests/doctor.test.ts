@@ -225,6 +225,10 @@ describe('doctorText : la rubrique Web', () => {
     expect(doctorText(complet({ mobile: mobile({ app: FLUTTER, option: 'mcp' }) }))).toContain('aucun appareil vu : branchez un téléphone')
     expect(doctorText(complet({ mobile: mobile({ app: FLUTTER, option: 'mcp' }) }))).toContain('et mobile-mcp (npx @mobilenext/mobile-mcp@1.0.21)')
     expect(find(doctorText(complet({ mobile: mobile({ option: 'off', app: FLUTTER }) })), 'Mobile')).toBe('Mobile       preuve mobile désactivée (option mobile)')
+    // v3.15 : la commande de lancement retenue, sous la ligne des appareils ; rien sans elle.
+    const lancement = 'flutter run -d <appareil> --flavor staging --dart-define-from-file=env/staging.json (choix gardé : staging sur SM A515F, le 2026-12-05)'
+    expect(doctorText(complet({ mobile: mobile({ app: FLUTTER, lancement }) }))).toContain(`lancement : ${lancement}`)
+    expect(doctorText(complet({ mobile: mobile({ app: FLUTTER }) }))).not.toContain('lancement : ')
     // Un projet web : la rubrique Web reste, pas de rubrique Mobile.
     const w = doctorText(complet({ web: web({ serveur: serveur(3000) }), mobile: mobile() }))
     expect(find(w, 'Web')).toContain('npm run dev · port 3000')

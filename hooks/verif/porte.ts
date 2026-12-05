@@ -32,7 +32,9 @@ import {
   askGate,
   persistVerif,
   plural,
+  racineDe,
   relTo,
+  saleDe,
   setView,
   text,
   texts,
@@ -44,6 +46,7 @@ import {
 } from './porte-base'
 import { criteresKoText, panneQuestion, panneText, pannesOf, reportText, summaryLine, vuePorte } from './report'
 import { purgeOutputs, runBase, runGate } from './runner'
+import { adopteWorktree } from '../flux/worktree-io'
 import { hasGenAnnotation, withShell } from './scope'
 import { verifierWebTask } from './web'
 import { stopWeb, webDispo, webTool } from './web-flux'
@@ -94,23 +97,35 @@ async function dirtyPaths(cx: PorteCx, racine: string): Promise<string[]> {
     .map(e => e.p)
 }
 
-/** La portée de la porte globale : les fichiers modifiés du flow (markFile), plus ceux que git status voit et qui ne l'étaient pas au lancement (Bash). */
+/**
+ * La portée de la porte globale : les fichiers modifiés du flow (markFile), plus ceux que git status voit et qui ne l'étaient pas au
+ * lancement (Bash). Dans un worktree voisin (v3.15) : relatifs à lui, avec les fichiers de ses commits depuis le départ.
+ */
 async function flowScope(cx: PorteCx, g: Gate): Promise<string[]> {
-  const marked = (await cx.entrees()).map(x => relTo(g.ref.racine, x.path)).filter((p): p is string => !!p && !/^(~|\.\.)(\/|$)/.test(p))
-  const status = (await dirtyPaths(cx, g.ref.racine)).filter(p => !g.saleAuDepart.has(p))
-  return existing(cx, g, [...new Set([...marked, ...status])])
+  await adopteWorktree(cx, g)
+  const racine = racineDe(g)
+  const marked = (await cx.entrees()).map(x => relTo(racine, x.path)).filter((p): p is string => !!p && !/^(~|\.\.)(\/|$)/.test(p))
+  const status = (await dirtyPaths(cx, racine)).filter(p => !saleDe(g).has(p))
+  return existing(cx, g, [...new Set([...marked, ...status, ...(await commitsDuWorktree(cx, g))])])
+}
+
+/** Les fichiers changés par les commits du worktree depuis le commit de départ (un agent y commite souvent) ; rien hors worktree. */
+async function commitsDuWorktree(cx: PorteCx, g: Gate): Promise<string[]> {
+  if (!g.worktree || !g.commit) return []
+  const out = await cx.git(g.worktree, ['diff', '--name-only', '--relative', '-z', g.commit, 'HEAD'])
+  return out.split('\0').filter(Boolean).map(normalizePath)
 }
 
 /** Les fichiers qui existent encore (un fichier supprimé pendant le flow ne se vérifie pas). */
 async function existing(cx: PorteCx, g: Gate, paths: string[]): Promise<string[]> {
-  const root = normalizePath(g.ref.racine)
+  const root = normalizePath(racineDe(g))
   const kept = await Promise.all(paths.map(p => cx.fs.exists(`${root}/${p}`).catch(() => true)))
   return paths.filter((_, i) => kept[i])
 }
 
 /** Les fichiers Dart de la portée dont une annotation demande build_runner (@riverpod, @freezed, part '*.g.dart'…) : `annotes` de runGate. */
 async function annotesOf(cx: PorteCx, g: Gate, paths: string[]): Promise<string[]> {
-  const root = normalizePath(g.ref.racine)
+  const root = normalizePath(racineDe(g))
   const dart = paths.filter(p => p.endsWith('.dart')).slice(0, 200)
   const texts = await Promise.all(dart.map(p => cx.fs.read(`${root}/${p}`).catch(() => '')))
   return dart.filter((_, i) => typeof texts[i] === 'string' && hasGenAnnotation(texts[i]!))
@@ -440,15 +455,16 @@ async function checkFrozen(cx: PorteCx, g: Gate) {
 
 /** Le diff du flow depuis le commit de départ, plus les fichiers nouveaux non suivis du flow, lus en entier (lignes ajoutées). */
 async function flowDiff(cx: PorteCx, g: Gate, scope: string[]): Promise<string> {
-  const tracked = g.commit ? await cx.git(g.ref.racine, ['diff', g.commit, '--']) : ''
-  const untracked = parseStatus(await cx.git(g.ref.racine, ['status', '--porcelain', '-z', '--untracked-files=all']))
+  const racine = racineDe(g)
+  const tracked = g.commit ? await cx.git(racine, ['diff', g.commit, '--']) : ''
+  const untracked = parseStatus(await cx.git(racine, ['status', '--porcelain', '-z', '--untracked-files=all']))
     .filter(e => e.x === '?' && scope.includes(e.p))
     .map(e => e.p)
     .slice(0, 50)
   const io = cx
   const added: string[] = []
   for (const p of untracked) {
-    const t = await io.fs.read(`${normalizePath(g.ref.racine)}/${p}`).catch(() => undefined)
+    const t = await io.fs.read(`${normalizePath(racine)}/${p}`).catch(() => undefined)
     if (typeof t !== 'string') continue
     const lines = t.split(/\r?\n/)
     added.push(`diff --git a/${p} b/${p}\nnew file mode 100644\n--- /dev/null\n+++ b/${p}\n@@ -0,0 +1,${lines.length} @@\n${lines.map(l => `+${l}`).join('\n')}`)
@@ -889,12 +905,21 @@ export async function editDenial(cx: PorteCx, e: { agentId?: string }): Promise<
 export async function verifierBrief(cx: PorteCx): Promise<string | undefined> {
   const g = cx.gate()
   if (!g) return undefined
-  const stat = g.commit ? await cx.git(g.ref.racine, ['diff', '--stat', g.commit, '--']) : ''
-  const graph = cx.opts.web === 'off' && cx.opts.mobile === 'off' ? null : await cx.graphOf(g.ref).catch(cx.avale('cache.graphe', null))
-  // En mode léger, la revue d'architecture n'est pas exigée : le brief ne l'ajoute pas.
-  const archi = cx.opts.architecture && !g.leger ? await archiBrief(cx, g).catch(cx.avale('porte.archi')) : undefined
-  return verifierTask(g.criteres, stat, withoutCrap(verifOf(cx, g)?.commandes ?? []), g.triches, await preuveTask(cx, g.ref, graph), archi)
+  // Le diff du brief vient du worktree voisin où le flow a écrit (v3.15), comme celui de la porte.
+  await adopteWorktree(cx, g)
+  const stat = await diffStat(cx, g)
+  const preuve = await preuveTask(cx, g.ref, await graphePreuve(cx, g))
+  return verifierTask(g.criteres, stat, withoutCrap(verifOf(cx, g)?.commandes ?? []), g.triches, preuve, await archiDuBrief(cx, g))
 }
+
+/** Le diff --stat du flow depuis le commit de départ, là où la porte travaille. */
+const diffStat = async (cx: PorteCx, g: Gate) => (g.commit ? await cx.git(racineDe(g), ['diff', '--stat', g.commit, '--']) : '')
+
+/** Le graphe pour la preuve à l'exécution ; inutile si web et mobile sont coupés. */
+const graphePreuve = async (cx: PorteCx, g: Gate) => (cx.opts.web === 'off' && cx.opts.mobile === 'off' ? null : await cx.graphOf(g.ref).catch(cx.avale('cache.graphe', null)))
+
+/** La revue d'architecture du brief ; en mode léger, elle n'est pas exigée : rien. */
+const archiDuBrief = async (cx: PorteCx, g: Gate) => (cx.opts.architecture && !g.leger ? await archiBrief(cx, g).catch(cx.avale('porte.archi')) : undefined)
 
 /**
  * La base de la revue d'architecture : le point où la branche quitte la branche par défaut (origin/HEAD, sinon main, master, develop),

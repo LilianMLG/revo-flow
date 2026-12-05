@@ -32,6 +32,11 @@ export type GardeCx = {
   toast(text: string): void
   /** Garde le déclenchement dans le flow. */
   noter(d: GardeDeclenchement): Promise<unknown>
+  /**
+   * Le worktree voisin du même dépôt où le flow écrit, cette écriture comprise (v3.15, flux/worktree-io.ts) ; undefined s'il n'y en a
+   * pas, ou si les écritures du flow tombent dans plusieurs worktrees. Absent : pas d'exception pour les worktrees.
+   */
+  worktree?(chemin: string): Promise<string | undefined>
 }
 
 /** L'appel d'outil tel que tool.call le donne : son nom, son agent (absent : l'orchestrateur), et ses champs d'entrée. */
@@ -79,8 +84,20 @@ async function applique(cx: GardeCx, v: NonNullable<GardeVerdict>, agent: string
 export async function gardeDenial(cx: GardeCx, e: GardeEvent): Promise<string | undefined> {
   const flow = cx.mode === 'off' ? undefined : await cx.flow()
   if (!flow || flow.phase === 'done') return undefined
-  const verdict = gardeVerdict({ tool: e.tool, input: e }, await contexte(cx))
+  const verdict = await verdictDe(cx, e)
   return verdict ? applique(cx, verdict, gardeAgent(flow, e.agentId)) : undefined
+}
+
+/** Le chemin écrit par Edit, Write ou NotebookEdit. */
+const cheminEcrit = (e: GardeEvent) => String(e.file_path ?? e.notebook_path ?? '')
+
+/**
+ * Le verdict de la politique, sauf une écriture « hors dépôt » qui tombe dans le worktree voisin où le flow écrit (v3.15) : elle est du
+ * flow, la porte et le rapport la suivent.
+ */
+async function verdictDe(cx: GardeCx, e: GardeEvent): Promise<GardeVerdict> {
+  const v = gardeVerdict({ tool: e.tool, input: e }, await contexte(cx))
+  return v?.famille === 'hors-depot' && (await cx.worktree?.(cheminEcrit(e))) ? undefined : v
 }
 
 const CLE: Record<GardeFamille, keyof GardeJournal['refus']> = { secrets: 'secrets', destructif: 'destructif', 'hors-depot': 'horsDepot' }

@@ -23,9 +23,9 @@ export const MOBILE_SONDES: string[] = ['android', 'ios']
 
 /**
  * Ce que le vérificateur peut faire côté mobile : l'option (appareil : l'outil mobile de revo-flow ; mcp : en plus le serveur
- * mobile-mcp ; off), l'app détectée et les appareils vus par le doctor (facultatif).
+ * mobile-mcp ; off), l'app détectée, les appareils vus par le doctor et la commande de lancement retenue (v3.15) (facultatifs).
  */
-export type MobileDispo = { option: 'appareil' | 'mcp' | 'off'; app?: MobileApp; appareils?: Appareil[] }
+export type MobileDispo = { option: 'appareil' | 'mcp' | 'off'; app?: MobileApp; appareils?: Appareil[]; lancement?: string }
 
 // ── Détection de l'app ────────────────────────────────────────────────────
 
@@ -247,9 +247,12 @@ export function deviceLabel(d: Appareil): string {
 
 // ── Commandes ─────────────────────────────────────────────────────────────
 
-/** La commande qui lance l'app sur l'appareil (argv sans shell ; le préfixe cmd /c de Windows est ajouté par l'appelant). */
-export function runCommand(app: MobileApp, d: Appareil): string[] {
-  if (app.framework === 'flutter') return ['flutter', 'run', '-d', d.id]
+/**
+ * La commande qui lance l'app sur l'appareil (argv sans shell ; le préfixe cmd /c de Windows est ajouté par l'appelant). Flutter :
+ * `args` de la configuration de lancement retenue (--flavor, --dart-define-from-file…, mobile-config.ts), après -d.
+ */
+export function runCommand(app: MobileApp, d: Appareil, args: string[] = []): string[] {
+  if (app.framework === 'flutter') return ['flutter', 'run', '-d', d.id, ...args]
   if (app.framework === 'expo') return ['npx', 'expo', d.plateforme === 'ios' ? 'run:ios' : 'run:android', '--device', d.id]
   return d.plateforme === 'ios' ? ['npx', 'react-native', 'run-ios', '--udid', d.id] : ['npx', 'react-native', 'run-android', '--deviceId', d.id]
 }
@@ -321,21 +324,25 @@ export function appReadyFromOutput(text: string): { vmService?: string } | undef
   return undefined
 }
 
+/** Les lignes qui disent un lancement raté : build, pose, appareil, et depuis la v3.15 flavor, .apk introuvable, fichier env absent. */
+const ECHECS_LANCEMENT = [
+  /Error launching application|No supported devices|Gradle task .* failed|FAILURE: Build failed|Could not build|The following build commands failed/i,
+  /error: no such device|Unable to locate a development device|Error: Command failed|No devices? found|is not a valid device|Could not find a (?:device|simulator)/i,
+  /no \.apk|failed to produce an? \.(?:apk|aab|ipa)|Gradle build failed|BUILD FAILED|Could not find|Target file .* not found|No pubspec\.yaml/i,
+  /--flavor option|\bflavor\b.*(?:not found|does not|doesn't|unknown|invalid|must)|You must specify a --flavor|does not define custom schemes|Unable to read file .*\.json|Did not find the file passed to|dart-define-from-file.*(?:not found|does not exist)/i,
+]
+
 /**
  * Le lancement a-t-il échoué d'après la sortie ? La ligne d'erreur (200 caractères), ou undefined : « Error launching application »,
- * « No supported devices », « Gradle task … failed », « FAILURE: Build failed », « Could not build », « The following build commands
- * failed », « error: no such device », « Unable to locate a development device », « Error: Command failed ».
+ * « Gradle task … failed », « FAILURE: Build failed », « Gradle build failed to produce an .apk file », « Could not find », une erreur de
+ * flavor ou de schéma Xcode, un fichier env illisible… (ECHECS_LANCEMENT).
  */
 export function appFailedFromOutput(text: string): string | undefined {
-  for (const l of sansAnsi(text).split(/\r?\n/)) {
-    if (
-      /Error launching application|No supported devices|Gradle task .* failed|FAILURE: Build failed|Could not build|The following build commands failed|error: no such device|Unable to locate a development device|Error: Command failed|No devices? found|is not a valid device|Could not find a (?:device|simulator)/i.test(
-        l,
-      )
-    )
-      return l.trim().slice(0, 200)
-  }
-  return undefined
+  return sansAnsi(text)
+    .split(/\r?\n/)
+    .find(l => ECHECS_LANCEMENT.some(re => re.test(l)))
+    ?.trim()
+    .slice(0, 200)
 }
 
 /**

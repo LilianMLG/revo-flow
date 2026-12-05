@@ -190,7 +190,8 @@ function world(on: On, os: Os = WINDOWS) {
   on('session.surfaces', () => ({ value: ['terminal'] }) as never)
 
   const asked: Question[] = []
-  const ctl: { mobile: string | undefined; repondre: ((a: string) => void) | undefined } = { mobile: 'Lancer', repondre: undefined }
+  // reponses (v3.15) : les réponses des questions de lancement suivantes, dans l'ordre, avant `mobile`.
+  const ctl: { mobile: string | undefined; repondre: ((a: string) => void) | undefined; reponses: string[] } = { mobile: 'Lancer', repondre: undefined, reponses: [] }
   on('tool.call', (_$, e) => {
     if (e.tool === 'AskUserQuestion') {
       const questions = (e as unknown as { questions: { question: string; options: { label: string }[] }[] }).questions
@@ -200,6 +201,7 @@ function world(on: On, os: Os = WINDOWS) {
       const reply = (a: string) => ({ result: { questions, answers: { [q.question]: a } } as never })
       if (options.includes('Lancer') && options.includes('Annuler')) return reply('Lancer')
       if (options.includes('Ajuster')) return reply('Utiliser')
+      if (ctl.reponses.length) return reply(ctl.reponses.shift()!)
       if (ctl.mobile !== undefined) return reply(ctl.mobile)
       return new Promise<ReturnType<typeof reply>>(resolve => {
         ctl.repondre = a => resolve(reply(a))
@@ -253,7 +255,7 @@ const flush = async (w: World) => {
 
 const mobileOf = (w: World): MobileView | undefined => (w.states.verif as { mobile?: MobileView } | null | undefined)?.mobile
 const lastMobile = (w: World): MobileView | undefined => [...w.verifs].reverse().map(v => (v as { mobile?: MobileView } | null)?.mobile).find(Boolean)
-const mobileQuestions = (w: World) => w.asked.filter(q => /^Lancer l’app Flutter|^Démarrer Pixel 8/.test(q.question))
+const mobileQuestions = (w: World) => w.asked.filter(q => /^Lancer l’app Flutter|^Démarrer Pixel 8|^Preuve mobile : relancer/.test(q.question))
 
 /** Un projet Flutter (pubspec.yaml et dossier android/), ou un projet Nuxt. */
 const seed = (w: World, os: Os, kind: 'flutter' | 'nuxt' = 'flutter') => {
@@ -266,14 +268,15 @@ const seed = (w: World, os: Os, kind: 'flutter' | 'nuxt' = 'flutter') => {
 const spawnAgent = ($: Engine, description: string, subagentType = 'general-purpose', extra: Record<string, unknown> = {}) =>
   $.agent.spawn({ prompt: `Mission de ${description}`, description, subagentType, provider: { kind: 'model' }, ...extra } as never) as Promise<{ agentId?: string; deny?: string }>
 
-async function launch($: Engine, w: World) {
+async function launch($: Engine, w: World, plan: Record<string, unknown> = PLAN_MOBILE, avantVerificateur?: () => Promise<void>) {
   await $.command.run({ command: 'revo-flow', args: 'affiche le créneau choisi sur l’écran Réservation' } as never)
   await w.clock.advance(1)
   await w.clock.settle()
-  await $.tool.call({ tool: 'mcp__revo-flow__plan', ...PLAN_MOBILE } as never)
+  await $.tool.call({ tool: 'mcp__revo-flow__plan', ...plan } as never)
   const front = (await spawnAgent($, 'Front écran')).agentId!
   // Le vérificateur passe après les autres agents du plan (v3.6) : le front a fini quand il part.
   await endTurn($, w, front)
+  await avantVerificateur?.()
   const verifier = (await spawnAgent($, 'Vérificateur', 'revo-flow:verifier')).agentId!
   return { front, verifier }
 }
@@ -432,7 +435,7 @@ for (const os of OSES) {
       w.sortie.chunks = ["Running Gradle task 'assembleDebug'...\n", 'FAILURE: Build failed with an exception.\n']
       const r = await verif($, 'mobile', verifier)
       expect(w.spawns.length).toBe(1)
-      expect(r).toContain('revo-flow verif : l’app n’a pas été lancée (FAILURE: Build failed with an exception.)')
+      expect(r).toContain(`revo-flow verif : l’app n’a pas été lancée (FAILURE: Build failed with an exception. ; commande essayée : flutter run -d ${A51})`)
       expect(mobileOf(w)?.etat).toBe('erreur')
       expect(w.spawns[0]!.closed).toBe(true)
       expect(await mobile($, verifier, { action: 'arbre' })).toContain('preuve mobile n’est pas ouverte')
@@ -455,6 +458,128 @@ for (const os of OSES) {
       expect(await verif($, 'mobile', verifier)).toContain('revo-flow verif : aucune app mobile détectée')
       expect(w.asked.length).toBe(avant)
       expect(w.spawns).toEqual([])
+    })
+  })
+}
+
+/** Le launch.json de router_app (JSONC : commentaires, virgules finales) : dev, staging, prod sur Android ; le web écarté. */
+const LAUNCH_JSONC = `{
+  "configurations": [
+    { "name": "dev → Android", "type": "dart", "request": "launch", "args": ["--flavor", "dev", "--dart-define-from-file=env/dev.json"] },
+    // la bêta
+    { "name": "staging → Android", "type": "dart", "request": "launch", "args": ["--flavor", "staging", "--dart-define-from-file=env/staging.json"], },
+    { "name": "prod → Android", "type": "dart", "args": ["--flavor", "prod", "--dart-define-from-file=env/prod.json"] },
+    { "name": "dev → Edge (chrome)", "type": "dart", "deviceId": "chrome", "args": ["--dart-define-from-file=env/dev.json"] },
+  ],
+}`
+
+const GRADLE_KTS = 'android {\n  productFlavors {\n    create("dev") { dimension = "env" }\n    create("staging") { dimension = "env" }\n  }\n}\n'
+
+/** Un plan dont un critère parle de preuve mobile : la question de lancement part dès que le front a fini (v3.15). */
+const PLAN_PREUVE = { ...PLAN_MOBILE, criteres: ['Preuve mobile : l’écran Réservation affiche le créneau choisi sur le téléphone', 'Le bouton Réserver reste actif'] }
+
+const STAGING = ['--flavor', 'staging', '--dart-define-from-file=env/staging.json']
+const DEV = ['--flavor', 'dev', '--dart-define-from-file=env/dev.json']
+
+for (const os of OSES) {
+  describe(`lancement de la preuve mobile, v3.15 (${os.nom})`, () => {
+    test('launch.json (JSONC) : dev, staging, prod proposés ; « staging » lance --flavor staging et son env ; le flow suivant repropose ce choix en un tap ; Changer repose la question', LENT, async ($, on) => {
+      const w = world(on, os)
+      seed(w, os)
+      w.disk[diskKey(`${rootOf(os)}/.vscode/launch.json`)] = LAUNCH_JSONC
+      w.ctl.reponses = ['staging']
+      const un = await launch($, w)
+      const r = await verif($, 'mobile', un.verifier)
+      const qs = mobileQuestions(w)
+      expect(qs.length).toBe(1)
+      expect(qs[0]!.question).toContain('Lancer l’app Flutter de router_app sur SM A515F (téléphone branché, Android 13 (API 33)) pour la preuve mobile : avec quelle configuration (launch.json) ?')
+      expect(qs[0]!.options).toEqual(['dev', 'staging', 'prod', 'Pas cette fois'])
+      expect(w.spawns[0]!.argv).toEqual(argvOf(os, ['flutter', 'run', '-d', A51, ...STAGING]))
+      expect(r).toContain('app Flutter à l’écran')
+      expect(mobileOf(w)?.commande).toBe(`flutter run -d ${A51} ${STAGING.join(' ')}`)
+      await finish($, w, [un.front, un.verifier])
+
+      // Flow suivant : le choix gardé (configuration et appareil), en un tap.
+      w.ctl.reponses = ['Lancer (staging sur SM A515F)']
+      const deux = await launch($, w)
+      expect(await verif($, 'mobile', deux.verifier)).toContain('app Flutter à l’écran')
+      const qs2 = mobileQuestions(w).slice(1)
+      expect(qs2.length).toBe(1)
+      expect(qs2[0]!.question).toContain('relancer l’app Flutter de router_app comme la dernière fois (staging sur SM A515F)')
+      expect(qs2[0]!.options).toEqual(['Lancer (staging sur SM A515F)', 'Changer', 'Pas cette fois'])
+      expect(w.spawns.length).toBe(2)
+      expect(w.spawns[1]!.argv).toEqual(argvOf(os, ['flutter', 'run', '-d', A51, ...STAGING]))
+      await finish($, w, [deux.front, deux.verifier])
+
+      // Changer : la question complète revient, et le nouveau choix est gardé.
+      w.ctl.reponses = ['Changer', 'dev']
+      const trois = await launch($, w)
+      await verif($, 'mobile', trois.verifier)
+      expect(mobileQuestions(w).slice(2).map(q => q.options[0])).toEqual(['Lancer (staging sur SM A515F)', 'dev'])
+      expect(w.spawns[2]!.argv).toEqual(argvOf(os, ['flutter', 'run', '-d', A51, ...DEV]))
+      await finish($, w, [trois.front, trois.verifier])
+      w.ctl.reponses = ['Pas cette fois']
+      const quatre = await launch($, w)
+      expect(await verif($, 'mobile', quatre.verifier)).toContain('l’utilisateur ne lance pas l’app')
+      expect(mobileQuestions(w).at(-1)!.options[0]).toBe('Lancer (dev sur SM A515F)')
+      expect(w.spawns.length).toBe(3)
+    })
+
+    test('échec rapide : « Gradle build failed to produce an .apk file » → erreur sans attendre le délai, avec la ligne et la configuration essayée ; processus fermé', LENT, async ($, on) => {
+      const w = world(on, os)
+      seed(w, os)
+      w.disk[diskKey(`${rootOf(os)}/.vscode/launch.json`)] = LAUNCH_JSONC
+      w.ctl.reponses = ['dev']
+      const { verifier } = await launch($, w)
+      w.sortie.chunks = ["Running Gradle task 'assembleDevDebug'...\n", "Gradle build failed to produce an .apk file. It's likely that this file was generated under /x/build, but the tool couldn't find it.\n"]
+      // Aucune avance d'horloge : la réponse vient de la sortie, pas du délai de 15 min.
+      const r = await verif($, 'mobile', verifier)
+      expect(r).toContain('revo-flow verif : l’app n’a pas été lancée (Gradle build failed to produce an .apk file.')
+      expect(r).toContain(`configuration « dev » essayée : flutter run -d ${A51} ${DEV.join(' ')}) : preuve mobile non vérifiable`)
+      expect(mobileOf(w)).toMatchObject({ etat: 'erreur' })
+      expect(mobileOf(w)?.note).toContain('configuration « dev » essayée')
+      expect(w.spawns[0]!.closed).toBe(true)
+    })
+
+    test('sans launch.json : les flavors Gradle (.kts) ; --dart-define-from-file seulement pour le flavor qui a son env/<flavor>.json', LENT, async ($, on) => {
+      const w = world(on, os)
+      seed(w, os)
+      w.disk[diskKey(`${rootOf(os)}/android/app/build.gradle.kts`)] = GRADLE_KTS
+      w.disk[diskKey(`${rootOf(os)}/env/dev.json`)] = '{}'
+      w.ctl.reponses = ['staging']
+      const { verifier } = await launch($, w)
+      await verif($, 'mobile', verifier)
+      expect(mobileQuestions(w)[0]!.options).toEqual(['dev', 'staging', 'Pas cette fois'])
+      expect(mobileQuestions(w)[0]!.question).toContain('avec quelle configuration (gradle)')
+      expect(w.spawns[0]!.argv).toEqual(argvOf(os, ['flutter', 'run', '-d', A51, '--flavor', 'staging']))
+    })
+
+    test('lancement précoce : le plan parle de preuve mobile → question et build dès que le front a fini ; le verif mobile du vérificateur attend ce lancement sans en relancer', LENT, async ($, on) => {
+      const w = world(on, os)
+      seed(w, os)
+      let avant = { questions: -1, spawns: -1 }
+      const { verifier } = await launch($, w, PLAN_PREUVE, async () => {
+        await flush(w)
+        avant = { questions: mobileQuestions(w).length, spawns: w.spawns.length }
+      })
+      expect(avant).toEqual({ questions: 1, spawns: 1 })
+      const r = await verif($, 'mobile', verifier)
+      expect(r).toContain('app Flutter à l’écran sur SM A515F')
+      expect(mobileQuestions(w).length).toBe(1)
+      expect(w.spawns.length).toBe(1)
+    })
+
+    test('sans preuve mobile dans le plan : ni question ni build avant l’appel du vérificateur', LENT, async ($, on) => {
+      const w = world(on, os)
+      seed(w, os)
+      let avant = { questions: -1, spawns: -1 }
+      const { verifier } = await launch($, w, PLAN_MOBILE, async () => {
+        await flush(w)
+        avant = { questions: mobileQuestions(w).length, spawns: w.spawns.length }
+      })
+      expect(avant).toEqual({ questions: 0, spawns: 0 })
+      await verif($, 'mobile', verifier)
+      expect(w.spawns.length).toBe(1)
     })
   })
 }

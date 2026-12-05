@@ -213,6 +213,14 @@ Dans `/config`, règle `coffre` avec le chemin du coffre : `~/Obsidian/Cerveau`.
 - **Porte aveugle** : si aucune commande n'a concerné un fichier du flow, la porte dit « non vérifié : porte aveugle » au lieu de « vérifié ✓ », sans bloquer la fin du flow. Un flow sans fichier modifié dit « rien à vérifier ». Le rapport, la ligne « En clair », le bloc `revo-flow:bilan` (`porteAveugle`), l'historique et la note du coffre disent la même chose, La PR reste proposée sur une porte aveugle, et sa question comme sa description disent « non vérifié : porte aveugle ». Sans fichier modifié, rien à pousser : pas de PR.
 - **Triche** : une triche du diff (`.skip`, assertion retirée, `as any`, `@ts-ignore`…) garde la porte rouge. L'orchestrateur reçoit les lignes : il corrige, ou soumet chaque triche à l'utilisateur par l'action `exception`. Acceptée, la porte repasse au vert ; refusée, elle reste rouge.
 
+### Lancement mobile et worktree voisin (v3.15)
+
+- **Commande de lancement** : la preuve mobile lance l'app comme le projet. D'abord les configurations `dart` de `.vscode/launch.json` (commentaires admis), sinon les flavors de `android/app/build.gradle(.kts)` avec `--dart-define-from-file=env/<flavor>.json` si ce fichier existe, sinon `flutter run` nu. Sur iOS, `--flavor` n'est passé que si le schéma Xcode du même nom existe.
+- **Choix gardé** : la configuration et l'appareil choisis sont gardés par projet. Les flows suivants les reproposent en un tap : **Lancer (staging sur SM A515F)**, **Changer** ou **Pas cette fois**. `/revo-flow doctor` montre la commande retenue.
+- **Échec rapide** : un build qui casse tôt (« no .apk », flavor inconnu, Gradle en échec, fichier env absent) est dit aussitôt, avec la configuration essayée, sans attendre le délai. Les critères qui en dépendaient finissent « non vérifiable ».
+- **Lancement précoce** : si un critère ou la tâche du vérificateur parle de preuve mobile, la question de lancement part dès que les autres agents ont fini ; le vérificateur attend ce lancement au lieu d'en relancer un.
+- **Worktree voisin** : quand toutes les écritures du flow hors de la racine tombent dans un seul autre worktree du même dépôt (`../router_app-1021`), la porte y lance ses commandes et y calcule ses fichiers et son diff, le rapport et le bloc `revo-flow:bilan` le nomment avec ses fichiers, et les garde-fous ne signalent plus ces écritures « hors dépôt ». Deux worktrees ou une écriture ailleurs : rien ne change.
+
 ## Flow vérifié
 
 Depuis la v2, un flow ne finit plus « terminé » sur un lint, un typage ou un test rouge sans que quelqu'un l'ait décidé en le sachant. revo-flow **exécute lui-même** les vérifications du projet (zéro token : ce sont des commandes, pas un modèle) ; ce qu'un agent écrit (« j'ai lancé les tests, tout passe ») ne compte pas. Il ne corrige rien et ne relance personne : il rapporte, l'orchestrateur décide.

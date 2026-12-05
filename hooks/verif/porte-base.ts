@@ -182,13 +182,28 @@ export type Gate = {
   web?: GateWeb
   /** La preuve mobile (v3.1) : l'app lancée sur un appareil à la demande du vérificateur ; absente tant qu'il ne l'a pas demandée. */
   mobile?: GateMobile
+  /**
+   * Le worktree voisin du même dépôt où le flow écrit (v3.15, flux/worktree-io.ts) : la racine du projet dans ce worktree. La porte y
+   * lance ses commandes et y lit ses fichiers et son diff ; absent : la racine.
+   */
+  worktree?: string | undefined
 }
+
+/** Le dossier où la porte travaille : le worktree du flow, sinon la racine du projet. */
+export const racineDe = (g: Pick<Gate, 'ref' | 'worktree'>): string => g.worktree ?? g.ref.racine
+
+/** Les chemins sales au lancement : ceux de la racine ; dans un worktree, inconnus (il a pu naître pendant le flow) : aucun. */
+export const saleDe = (g: Pick<Gate, 'saleAuDepart' | 'worktree'>): Set<string> => (g.worktree ? new Set() : g.saleAuDepart)
+
+/** Ce que git status voyait au lancement : dans un worktree, rien (même raison que saleDe). */
+export const departDe = (g: Pick<Gate, 'departComplet' | 'worktree'>): Set<string> => (g.worktree ? new Set() : g.departComplet)
 
 /**
  * L'app de la preuve mobile : app détectée, appareil accordé, etat (demarrage = émulateur, installation = build et pose, pret = à l'écran) ;
  * sortie = la fin de ce que `flutter run` (ou expo, react-native) a écrit (8 000 caractères) ; attente et enCours comme GateWeb ; stop
  * arrête l'app lancée par revo-flow ; emulateur = l'émulateur ou simulateur que revo-flow a démarré (éteint en fin de flow), stopEmulateur
- * ferme son processus quand il en a un ; vmService = l'URL du VM Service Dart annoncée ; prises = numéros de capture déjà donnés.
+ * ferme son processus quand il en a un ; vmService = l'URL du VM Service Dart annoncée ; prises = numéros de capture déjà donnés ;
+ * config = le nom de la configuration de lancement essayée (« staging », v3.15).
  */
 export type GateMobile = {
   app?: MobileApp
@@ -205,6 +220,7 @@ export type GateMobile = {
   stopEmulateur?: () => Promise<void>
   vmService?: string
   prises?: number
+  config?: string | undefined
 }
 
 /**
@@ -282,12 +298,11 @@ export async function verifDir(cx: PorteCx): Promise<string | undefined> {
  */
 export async function verifIoOf(cx: PorteCx, g: Gate): Promise<VerifIo> {
   const os = (await cx.isWindows()) ? 'windows' : 'posix'
-  const racine = normalizePath(g.ref.racine)
+  const racine = normalizePath(racineDe(g))
   const parent = (await verifDir(cx)) ?? `${racine}/.revo-flow-verif`
-  const abs = (cwd: string) => (!cwd ? racine : /^([a-z]:)?[\\/]/i.test(cwd) ? cwd : `${racine}/${normalizePath(cwd)}`)
   return {
     run: async (argv, init) => {
-      const r = await cx.run(argv, { cwd: abs(init.cwd), timeoutMs: Math.max(1000, Math.min(RUN_MAX_MS, init.timeoutMs)) })
+      const r = await cx.run(argv, { cwd: sousRacine(racine, init.cwd), timeoutMs: Math.max(1000, Math.min(RUN_MAX_MS, init.timeoutMs)) })
       return { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr }
     },
     write: (path, text) => cx.fs.write(path, text),
@@ -295,16 +310,24 @@ export async function verifIoOf(cx: PorteCx, g: Gate): Promise<VerifIo> {
     // Le fichier au commit de départ (score CRAP) : undefined s'il n'y était pas (ou si git échoue).
     show: async (commit, rel) => (await cx.git(racine, ['show', `${commit}:${normalizePath(rel).replace(/^\.\//, '')}`])) || undefined,
     list: dir => cx.fs.list(dir),
-    remove: async path => {
-      const p = normalizePath(path)
-      if (!p.startsWith(`${parent}/`) || p.includes('/../')) return
-      const argv = os === 'windows' ? ['cmd', '/c', 'rmdir', '/s', '/q', p.replace(/\//g, '\\')] : ['rm', '-rf', p]
-      await cx.run(argv, { timeoutMs: 10_000 }).catch(cx.avale('porte.nettoyage'))
-    },
+    remove: suppression(cx, parent, os),
     now: () => cx.now(),
     os,
     racine,
     sorties: `${parent}/${outputsName(g.flowId)}`,
+  }
+}
+
+/** Un cwd de commande : vide → la racine ; relatif → sous la racine ; absolu → tel quel. */
+const sousRacine = (racine: string, cwd: string) => (!cwd ? racine : /^([a-z]:)?[\\/]/i.test(cwd) ? cwd : `${racine}/${normalizePath(cwd)}`)
+
+/** La suppression d'un dossier de sorties : seulement sous ~/.claude/revo-flow/verif (parent), jamais ailleurs. */
+function suppression(cx: PorteCx, parent: string, os: 'windows' | 'posix'): (path: string) => Promise<void> {
+  return async path => {
+    const p = normalizePath(path)
+    if (!p.startsWith(`${parent}/`) || p.includes('/../')) return
+    const argv = os === 'windows' ? ['cmd', '/c', 'rmdir', '/s', '/q', p.replace(/\//g, '\\')] : ['rm', '-rf', p]
+    await cx.run(argv, { timeoutMs: 10_000 }).catch(cx.avale('porte.nettoyage'))
   }
 }
 

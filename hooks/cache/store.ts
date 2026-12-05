@@ -218,13 +218,12 @@ function mergeJournal(a: JournalEntry[] | undefined, b: JournalEntry[] | undefin
   return [...by.values()].sort((x, y) => (x.le < y.le ? -1 : x.le > y.le ? 1 : 0)).slice(-JOURNAL_MAX)
 }
 
-type VerifLike = { confirme?: { le?: string }; bases?: { le?: string }[] }
+type VerifLike = { confirme?: { le?: string }; bases?: { le?: string }[]; mobile?: { le?: string } }
 
-/** Date de dernière écriture de projet.verif : la plus récente de `confirme.le` et des bases de référence. */
+/** Date de dernière écriture de projet.verif : la plus récente de `confirme.le`, du choix mobile (v3.15) et des bases de référence. */
 function verifTime(v: VerifLike | undefined): string {
-  let t = v?.confirme?.le ?? ''
-  for (const b of v?.bases ?? []) if (typeof b?.le === 'string' && b.le > t) t = b.le
-  return t
+  const dates = [v?.confirme?.le, v?.mobile?.le, ...(v?.bases ?? []).map(b => b?.le)]
+  return dates.reduce<string>((t, d) => (typeof d === 'string' && d > t ? d : t), '')
 }
 
 /** projet.verif des deux versions : l'absent cède, sinon la plus récente (égalité : `mine`). */

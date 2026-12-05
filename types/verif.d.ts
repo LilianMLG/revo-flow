@@ -52,7 +52,11 @@ export type ProjetVerif = {
   instables: string[]
   pieges: string[]
   bases: VerifBase[]
+  /** Le dernier lancement de la preuve mobile (v3.15) : reproposé en un tap au flow suivant. */
+  mobile?: MobileChoix
 }
+/** Le lancement de la preuve mobile retenu par l'utilisateur (v3.15) : la configuration (« staging »), l'appareil (id, nom, plateforme), la date ISO. */
+export type MobileChoix = { config?: string; appareil: string; nom: string; plateforme?: 'android' | 'ios'; le: string }
 export type VerifEtatCommande = {
   id: string
   outil: VerifOutil
