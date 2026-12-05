@@ -44,6 +44,11 @@ export type RapportInput = {
   /** La racine du dépôt : les fichiers modifiés qui n'y sont pas (scratchpad, worktree) ne sont pas listés. Absente : seuls les chemins de scratchpad sont écartés. */
   racine?: string
   /**
+   * Le worktree voisin où le flow a écrit (v3.15), tel qu'affiché (« ../router_app-1021 ») : la racine est alors ce worktree, ses
+   * fichiers sont listés, et le bloc bilan le reprend avec eux. Absent : la racine du projet.
+   */
+  worktree?: string
+  /**
    * Ce que git dit à la fin du flow (statut) et au lancement (v3.11) : les fichiers modifiés viennent alors de git, ceux des outils
    * que git voit identiques au départ sont écartés, ceux que git voit sans outil sont listés « hors outils ». `null` : git n'a pas pu
    * répondre, la liste des outils avec une mention ; `'sans-depart'` : pas de porte, mention « départ inconnu » ; absent : la liste des outils
@@ -503,8 +508,21 @@ export function bilanDuRapport(input: RapportInput): BilanFlow {
     preuve: preuvesBilan(input.web, input.mobile),
     agents: flow.agents.length,
     coutUsd: coutUsd(flow, input.lead),
+    ...worktreeBilan(input),
   }
 }
+
+/** Au plus autant de fichiers du worktree repris dans le bloc bilan. */
+const BILAN_FICHIERS_MAX = 50
+
+/** Le worktree voisin du flow et ses fichiers (relatifs à lui) pour le bloc bilan (v3.15) ; rien sans worktree. */
+function worktreeBilan(input: RapportInput): Pick<BilanFlow, 'worktree' | 'fichiers'> {
+  if (!input.worktree) return {}
+  return { worktree: input.worktree, fichiers: fichiersRapport(input).fichiers.map(f => f.p).slice(0, BILAN_FICHIERS_MAX) }
+}
+
+/** La ligne « Worktree » de l'en-tête, quand le flow a écrit dans un worktree voisin (v3.15). */
+const worktreeLigne = (w: string | undefined) => (w ? [`**Worktree** : ${w}  `] : [])
 
 /** Le rapport de flow en markdown : « En clair » en tête puis six sections, chacune dite absente en une ligne quand elle n'a rien à montrer. */
 export function rapportMarkdown(input: RapportInput): string {
@@ -513,6 +531,7 @@ export function rapportMarkdown(input: RapportInput): string {
   const where = [flow.project, flow.branch].filter(Boolean).join(' · ')
   const head = [`# Rapport : ${flow.title}`, '']
   if (where) head.push(`**Projet** : ${where}  `)
+  head.push(...worktreeLigne(input.worktree))
   head.push(`**Fin** : ${flow.isStopped ? 'arrêté' : 'terminé'}${date ? `, le ${date}` : ''}`, '')
   return [
     ...head,

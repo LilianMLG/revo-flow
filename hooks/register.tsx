@@ -121,9 +121,10 @@ import { withShell } from './verif/scope'
 import { DEVTOOLS_MCP_PAQUET, isScreenshotCall, isWebTool, webToolDenial } from './verif/web'
 import { MOBILE_MCP, MOBILE_MCP_PAQUET, isMobileMcpTool, mobileToolDenial } from './verif/mobile'
 import { editDenial, ensureGate, freezeTester, hashFiles, isGreen, porteRepli, readVerdicts, restoreVerif, startVerif, stopGate, stopProofs, verifJournal, verifSegment, verifTool, verifierBrief, verifierRunning } from './verif/porte'
-import { STOP_SAUTE_KEY, noteStopSaute, persistVerif, readStopSaute, verifOfGraph, type Gate, type PorteCx } from './verif/porte-base'
+import { STOP_SAUTE_KEY, departDe, noteStopSaute, persistVerif, racineDe, readStopSaute, verifOfGraph, type Gate, type PorteCx } from './verif/porte-base'
 import { keepCapture, webDispo } from './verif/web-flux'
-import { MOBILE_TOOL, mobileActionTool, mobileDispo } from './verif/mobile-flux'
+import { MOBILE_TOOL, mobileActionTool, mobileDispo, mobilePrecoce } from './verif/mobile-flux'
+import { adopteWorktree, worktreePour } from './flux/worktree-io'
 import { resumedFlow, snapshotKey, snapshotOf, type FlowSnapshot } from './reprise'
 import { livraisonDispo, livrer, type LivraisonCx } from './flux/livraison-io'
 import { GARDE_OUTILS, ajouteGarde, gardeDenial, gardeOption, type GardeCx, type GardeEvent, type GardeMode } from './flux/garde-io'
@@ -909,22 +910,40 @@ async function lireGitFin($: $, flowId: string, debut: number): Promise<GitFlow>
   const g = gate?.flowId === flowId ? gate : undefined
   if (!g || g.departInconnu) return 'sans-depart'
   try {
-    const git = (args: string[]) => $.process.run(['git', '-c', 'core.quotepath=false', ...args], { cwd: g.ref.racine, timeoutMs: 15_000 })
-    const [statut, prefixe] = await Promise.all([git(['status', '--porcelain', '-z', '--untracked-files=all']), git(['rev-parse', '--show-prefix'])])
-    if (!sortieLue(statut) || !sortieLue(prefixe)) return null
-    const commits = g.commit ? await git(['log', '--no-merges', '--first-parent', `--since=${new Date(debut).toISOString()}`, '--name-only', '--format=', '-z', `${g.commit}..HEAD`]) : undefined
-    const marques = await marquesRelatives($, g.ref.racine)
-    const suivis = marques.length ? await git(['ls-files', '-z', '--', ...marques]) : undefined
-    return etatSousLePrefixe({
-      statut: parseStatus(statut.stdout),
-      depart: g.departComplet,
-      ...(commits && sortieLue(commits) ? { commits: cheminsZ(commits.stdout) } : {}),
-      ...(suivis && sortieLue(suivis) ? { suivis: cheminsZ(suivis.stdout) } : {}),
-    }, prefixe.stdout.trim())
+    // Le flow a écrit dans un worktree voisin du même dépôt (v3.15) : git se lit là.
+    await adopteWorktree(porteCx($), g)
+    return await etatGitDe($, g, debut)
   } catch (err) {
     avale('process.git')(err)
     return null
   }
+}
+
+type GitDuFlow = (args: string[]) => ReturnType<$['process']['run']>
+
+/** L'état git de la fin du flow, lu dans le dossier de la porte (racine ou worktree voisin) ; null si status ou préfixe sont illisibles. */
+async function etatGitDe($: $, g: Gate, debut: number): Promise<GitFlow> {
+  const racine = racineDe(g)
+  const git: GitDuFlow = args => $.process.run(['git', '-c', 'core.quotepath=false', ...args], { cwd: racine, timeoutMs: 15_000 })
+  const [statut, prefixe] = await Promise.all([git(['status', '--porcelain', '-z', '--untracked-files=all']), git(['rev-parse', '--show-prefix'])])
+  if (!sortieLue(statut) || !sortieLue(prefixe)) return null
+  const etat = { statut: parseStatus(statut.stdout), depart: departDe(g), ...(await commitsDuFlow(git, g.commit, debut)), ...(await suivisDuFlow($, git, racine)) }
+  return etatSousLePrefixe(etat, prefixe.stdout.trim())
+}
+
+/** Les fichiers des commits du flow (sans merge, sur la branche, depuis son début) ; rien sans commit de départ ou si git échoue. */
+async function commitsDuFlow(git: GitDuFlow, commit: string, debut: number): Promise<{ commits?: Set<string> }> {
+  if (!commit) return {}
+  const r = await git(['log', '--no-merges', '--first-parent', `--since=${new Date(debut).toISOString()}`, '--name-only', '--format=', '-z', `${commit}..HEAD`])
+  return sortieLue(r) ? { commits: cheminsZ(r.stdout) } : {}
+}
+
+/** Parmi les fichiers marqués par les outils, ceux que git suit ; rien sans marque ou si git échoue. */
+async function suivisDuFlow($: $, git: GitDuFlow, racine: string): Promise<{ suivis?: Set<string> }> {
+  const marques = await marquesRelatives($, racine)
+  if (!marques.length) return {}
+  const r = await git(['ls-files', '-z', '--', ...marques])
+  return sortieLue(r) ? { suivis: cheminsZ(r.stdout) } : {}
 }
 
 /** Une sortie de git utilisable : code 0 et sortie entière. */
@@ -1325,6 +1344,7 @@ function gardeCx($: $): GardeCx {
     noms: async dossier => (await $.fs.list(dossier)).map(x => x.name),
     toast: text => $.ui.toast(text),
     noter: d => setFlow($, f => ajouteGarde(f, d)),
+    worktree: chemin => worktreePour(porteCx($), projectRoot($), chemin),
   }
 }
 
@@ -1496,6 +1516,8 @@ async function afterEnd($: $, key: string, outcome: Outcome) {
  * n'y est pas prêt, sa relance a déjà son message.
  */
 function announceReady($: $, flow: Flow, a: FlowAgent) {
+  // Le vérificateur devient prêt et le plan parle de preuve mobile (v3.15) : la question de lancement part maintenant, le build pendant la porte.
+  mobilePrecoce(porteCx($), flow)
   const ready = readyAgents(flow).filter(x => agentDeps(flow.agents, x).includes(a.key))
   if (!ready.length) return
   void $.prompt.submit({ text: readyText(a, ready), asUser: true }).catch(avale('prompt.relance'))

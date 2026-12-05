@@ -28,6 +28,10 @@ export type BilanFlow = {
   preuve: { mobile?: BilanPreuve; web?: BilanPreuve }
   agents: number
   coutUsd?: number
+  /** Le worktree voisin où le flow a écrit (v3.15, « ../router_app-1021 ») ; absent : la racine du projet. */
+  worktree?: string
+  /** Les fichiers du flow dans ce worktree, relatifs à lui (50 au plus) ; seulement avec worktree. */
+  fichiers?: string[]
 }
 
 /** Un rapport relu : le bilan, le titre du flow, et la version telle que le score la groupe. */

@@ -14,6 +14,7 @@ import type { Gate } from '../verif/porte-base'
 import { mobileView } from '../verif/mobile-flux'
 import { webView } from '../verif/web-flux'
 import type { Papercut } from '../papercut'
+import { cheminAffiche } from '../worktree'
 import { gardeJournal } from './garde-io'
 import { flowPapercutsOf, papercutFields, trajectoiresOf, type PapercutsEtat } from './papercuts-io'
 
@@ -182,7 +183,7 @@ export async function writeRapport(
     verif,
     ...rapportPorte(g),
     cache: (await cx.lireStats())?.flow,
-    ...(await rapportExtras(cx, flow, lead)),
+    ...(await rapportExtras(cx, flow, lead, g)),
     ...(await gitDuRapport(cx, flow)),
     ...papercuts,
     coffre: await coffreP.catch(() => undefined),
@@ -220,13 +221,27 @@ async function gitDuRapport(cx: JournalCx, flow: Flow): Promise<{ git?: GitFlow 
   return git === undefined ? {} : { git }
 }
 
-/** Ce que le rapport reçoit en plus (v3.6) : les fichiers touchés hors du plan, le budget, la racine du dépôt (fichiers hors dépôt écartés). */
-async function rapportExtras(cx: JournalCx, flow: Flow, lead: Lead): Promise<{ horsPlan?: { agent: string; fichiers: string[] }[]; budget?: ReturnType<typeof budgetOfFlow>; racine?: string }> {
+/**
+ * Ce que le rapport reçoit en plus (v3.6) : les fichiers touchés hors du plan, le budget, la racine du dépôt (fichiers hors dépôt
+ * écartés), ou le worktree voisin où le flow a écrit (v3.15).
+ */
+async function rapportExtras(
+  cx: JournalCx,
+  flow: Flow,
+  lead: Lead,
+  g?: Gate,
+): Promise<{ horsPlan?: { agent: string; fichiers: string[] }[]; budget?: ReturnType<typeof budgetOfFlow>; racine?: string; worktree?: string }> {
   const horsPlan = flow.agents.filter(a => a.horsPlan?.length).map(a => ({ agent: a.name, fichiers: a.horsPlan! }))
-  const racine = await cx.projectRoot()
   return {
     ...(horsPlan.length ? { horsPlan } : {}),
     ...(flow.budget ? { budget: budgetOfFlow(flow.budget, flowCost(flow, lead)) } : {}),
-    ...(racine ? { racine } : {}),
+    ...(await racineDuRapport(cx, g)),
   }
+}
+
+/** La racine du rapport : le worktree voisin adopté par la porte (et son chemin affiché), sinon la racine du projet. */
+async function racineDuRapport(cx: JournalCx, g: Gate | undefined): Promise<{ racine?: string; worktree?: string }> {
+  if (g?.worktree) return { racine: g.worktree, worktree: cheminAffiche(g.ref.racine, g.worktree) }
+  const racine = await cx.projectRoot()
+  return racine ? { racine } : {}
 }

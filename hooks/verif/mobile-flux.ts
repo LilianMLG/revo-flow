@@ -1,7 +1,8 @@
 // La preuve mobile (v3.1, docs/rd-v2/execution.md §3) : l'app Flutter, React Native ou Expo lancée sur un appareil pour le vérificateur,
 // l'émulateur démarré au besoin, et l'outil mobile (capture, arbre, journal, gestes). Pas de `$` ici : tout passe par le PorteCx de register.tsx.
+import type { Flow } from '../../types'
 import type { Graph } from '../../types/cache'
-import type { Appareil, MobileApp, MobileView } from '../../types/verif'
+import type { Appareil, MobileApp, MobileView, ProjetVerif } from '../../types/verif'
 import { normalizePath, type ProjectRef } from '../cache/store'
 import { PLUGIN, describeCall } from '../lib'
 import {
@@ -33,6 +34,23 @@ import {
   type MobileDispo,
 } from './mobile'
 import {
+  LANCEMENT_FICHIERS,
+  argsPour,
+  choixAGarder,
+  commandeRetenue,
+  envDepuis,
+  envDuFlavor,
+  etiquetteChoix,
+  flavorsDe,
+  lancementPrecoce,
+  lancementsDe,
+  retrouveChoix,
+  schemasDe,
+  type Choix,
+  type ConfigLancement,
+  type Lancement,
+} from './mobile-config'
+import {
   PREUVE_CLOSE,
   askGate,
   chunkText,
@@ -43,10 +61,12 @@ import {
   setView,
   text,
   verifIoOf,
+  type Comment,
   type Gate,
   type GateMobile,
   type PorteCx,
 } from './porte-base'
+import { adopteWorktree } from '../flux/worktree-io'
 import { withShell } from './scope'
 
 /** L'outil mobile de la preuve mobile (v3.1) : capture, arbre, journal, gestes, réservé au vérificateur. */
@@ -112,12 +132,51 @@ export async function mobileAppOf(cx: PorteCx, ref: ProjectRef, graph?: Graph | 
   }
 }
 
-/** Les lectures de la preuve mobile (MobileDispo) : l'option, l'app détectée et, sur demande (doctor), les appareils du poste. */
+/**
+ * Les lectures de la preuve mobile (MobileDispo) : l'option, l'app détectée et, sur demande (doctor), les appareils du poste et la
+ * commande de lancement retenue (v3.15).
+ */
 export async function mobileDispo(cx: PorteCx, ref: ProjectRef | undefined, graph: Graph | null | undefined, deja?: Record<string, string | undefined>, avecAppareils = false): Promise<MobileDispo> {
   const app = ref ? await mobileAppOf(cx, ref, graph, deja) : undefined
-  if (cx.opts.mobile === 'off') return { option: 'off', ...(app ? { app } : {}) }
-  const appareils = app && avecAppareils && ref ? await devicesOf(cx, ref, app) : undefined
-  return { option: cx.opts.mobile, ...(app ? { app } : {}), ...(appareils ? { appareils } : {}) }
+  return { option: cx.opts.mobile, ...(app ? { app } : {}), ...(await posteSiDemande(cx, ref, app, graph, avecAppareils)) }
+}
+
+/** Les appareils du poste et la commande retenue, pour le doctor seulement (option active, app détectée). */
+async function posteSiDemande(cx: PorteCx, ref: ProjectRef | undefined, app: MobileApp | undefined, graph: Graph | null | undefined, avec: boolean): Promise<Partial<MobileDispo>> {
+  if (!avec || !app || !ref || cx.opts.mobile === 'off') return {}
+  return { appareils: await devicesOf(cx, ref, app), ...(await lancementRetenu(cx, ref, app, graph)) }
+}
+
+/** La commande de lancement retenue (v3.15) : celle du choix gardé, sinon de la première configuration ; Flutter seulement. */
+async function lancementRetenu(cx: PorteCx, ref: ProjectRef, app: MobileApp, graph: Graph | null | undefined): Promise<{ lancement?: string }> {
+  if (app.framework !== 'flutter') return {}
+  return { lancement: commandeRetenue(app, await lancementOf(cx, ref, app), graph?.projet.verif?.mobile) }
+}
+
+/** Les fichiers lus s'ils existent (chemin relatif → texte), sous la racine. */
+async function lireSiPresents(cx: PorteCx, root: string, paths: string[]): Promise<Record<string, string | undefined>> {
+  const texts = await Promise.all(paths.map(p => cx.fs.read(`${root}/${p}`).then(t => (typeof t === 'string' ? t : undefined), () => undefined)))
+  return Object.fromEntries(paths.map((p, i) => [p, texts[i]]))
+}
+
+/** Les schémas Xcode partagés du projet (ios/*.xcodeproj/xcshareddata/xcschemes/*.xcscheme). */
+async function schemasIos(cx: PorteCx, root: string): Promise<string[]> {
+  const projets = (await cx.fs.list(`${root}/ios`).catch(() => [] as string[])).filter(n => n.endsWith('.xcodeproj'))
+  const listes = await Promise.all(projets.map(p => cx.fs.list(`${root}/ios/${p}/xcshareddata/xcschemes`).catch(() => [] as string[])))
+  return schemasDe(listes.flat())
+}
+
+/**
+ * Ce que la preuve mobile sait lancer (v3.15) : les configurations de .vscode/launch.json, sinon les flavors Gradle avec leur
+ * env/<flavor>.json, et les schémas Xcode ; rien pour Expo et React Native.
+ */
+export async function lancementOf(cx: PorteCx, ref: ProjectRef, app: MobileApp): Promise<Lancement> {
+  if (app.framework !== 'flutter') return { configs: [], schemas: [] }
+  const root = normalizePath(ref.racine)
+  const read = await lireSiPresents(cx, root, LANCEMENT_FICHIERS)
+  const flavors = flavorsDe(read)
+  const presents = await Promise.all(flavors.map(f => cx.fs.exists(`${root}/${envDuFlavor(f)}`).catch(() => false)))
+  return { configs: lancementsDe({ read, envs: flavors.filter((_, i) => presents[i]) }), schemas: await schemasIos(cx, root) }
 }
 
 /**
@@ -158,34 +217,68 @@ function mobileAnswer(m: GateMobile): string {
 /**
  * `verif mobile` : l'app de la preuve mobile. Un second appel attend la demande en cours et rend la même réponse ; prête, refusée ou en
  * erreur, la réponse reste ; arrêtée (fin de flow puis agent relancé, rechargement du mod), la demande repart, sauf pour un flow arrêté.
+ * Lancée tôt (v3.15, mobilePrecoce), elle est déjà en cours : le vérificateur l'attend au lieu d'en relancer une.
  */
 export async function mobileTool(cx: PorteCx, g: Gate, isStopped: boolean): Promise<string> {
   if (cx.opts.mobile === 'off') return 'revo-flow verif : preuve mobile désactivée (option mobile) ; juge non vérifiable ce qui demande l’appareil.'
-  const m = mobileOf(g)
-  if (!m.enCours && (m.etat === 'non-demande' || (m.etat === 'arrete' && !isStopped))) {
-    m.enCours = true
-    m.attente = startMobile(cx, g, m)
-      .catch(async err => {
-        if (m.etat === 'question' || m.etat === 'demarrage' || m.etat === 'installation' || m.etat === 'non-demande') await setMobile(cx, g, { etat: 'erreur', note: errText(err) })
-      })
-      .finally(() => {
-        m.enCours = false
-      })
-  }
+  const m = lanceMobile(cx, g, isStopped)
   await m.attente
   return mobileAnswer(m)
 }
 
-/** Appareils proposés au plus dans la question (plus « Pas cette fois »). */
-const APPAREILS_MAX = 3
+/** Les états d'une preuve qui n'a pas abouti quand startMobile lève : elle passe en erreur. */
+const EN_ROUTE = new Set<string>(['non-demande', 'question', 'demarrage', 'installation'])
+
+/** La preuve est-elle à (re)demander : jamais demandée, ou arrêtée dans un flow qui ne l'est pas ? */
+const aDemander = (m: GateMobile, isStopped: boolean) => m.etat === 'non-demande' || (m.etat === 'arrete' && !isStopped)
+
+/** Lance la demande de la preuve mobile si elle n'est ni en cours ni déjà jouée ; rend la preuve, dont `attente` suit la demande. */
+function lanceMobile(cx: PorteCx, g: Gate, isStopped: boolean): GateMobile {
+  const m = mobileOf(g)
+  if (m.enCours || !aDemander(m, isStopped)) return m
+  m.enCours = true
+  m.attente = startMobile(cx, g, m)
+    .catch(async err => {
+      if (EN_ROUTE.has(m.etat)) await setMobile(cx, g, { etat: 'erreur', note: errText(err) })
+    })
+    .finally(() => {
+      m.enCours = false
+    })
+  return m
+}
 
 /**
- * Détecte l'app, lit les appareils, choisit (téléphone branché d'abord, puis émulateur ou simulateur allumé, puis à démarrer), puis demande
- * à l'utilisateur : un seul candidat, « Lancer » ; plusieurs, le choix de l'appareil. Démarre l'émulateur s'il le faut (avec sa fenêtre),
- * lance l'app et attend qu'elle soit à l'écran. Rend quand l'issue est connue (pret, refuse ou erreur). Échap et -p : pas cette fois.
+ * Le lancement précoce (v3.15) : quand les agents non vérificateurs ont fini et que le plan parle de preuve mobile (critère ou tâche du
+ * vérificateur), la question de lancement part tout de suite, et le build tourne pendant la porte. register.tsx l'appelle à la fin d'un
+ * agent, par un PorteCx. Rien hors d'un flow vérifié, ni avec l'option mobile à off.
+ */
+export function mobilePrecoce(cx: PorteCx, flow: Flow): void {
+  const g = cx.gate()
+  if (g && preuveOuverte(cx, g, flow) && lancementPrecoce(flow.agents, g.criteres.map(c => c.texte))) lanceMobile(cx, g, false)
+}
+
+/** La porte est-elle celle de ce flow, vérifiée, avec la preuve mobile permise ? */
+const preuveOuverte = (cx: PorteCx, g: Gate, flow: Flow) => g.flowId === flow.id && g.mode !== 'off' && cx.opts.mobile !== 'off'
+
+/** Appareils, ou configurations, proposés au plus dans une question (plus « Pas cette fois »). */
+const APPAREILS_MAX = 3
+
+/** Ce que la question de lancement sait : l'app, les appareils candidats (le meilleur d'abord), les configurations, le choix gardé. */
+type Offre = { app: MobileApp; candidats: Appareil[]; lancement: Lancement; garde?: Choix | undefined }
+/** La réponse à une question de lancement : un choix, ou pas de lancement (comment la réponse est venue). */
+type Reponse = { choix: Choix } | { how: Comment }
+
+const PAS = 'Pas cette fois'
+const NON = { headless: PAS, dismissed: PAS }
+const CHANGER = 'Changer'
+
+/**
+ * Détecte l'app, lit les appareils et les configurations de lancement, demande à l'utilisateur (choix gardé en un tap, sinon configuration
+ * puis appareil), démarre l'émulateur s'il le faut (avec sa fenêtre), lance l'app et attend qu'elle soit à l'écran. Rend quand l'issue
+ * est connue (pret, refuse ou erreur). Échap et -p : pas cette fois.
  */
 async function startMobile(cx: PorteCx, g: Gate, m: GateMobile): Promise<void> {
-  Object.assign(m, { appareil: undefined, note: undefined, sortie: '', stop: undefined, emulateur: undefined, stopEmulateur: undefined, vmService: undefined, commande: undefined })
+  Object.assign(m, { appareil: undefined, note: undefined, sortie: '', stop: undefined, emulateur: undefined, stopEmulateur: undefined, vmService: undefined, commande: undefined, config: undefined })
   const graph = await cx.graphOf(g.ref).catch(cx.avale('cache.graphe', null))
   const app = await mobileAppOf(cx, g.ref, graph)
   if (!app) return setMobile(cx, g, { etat: 'erreur', note: NO_MOBILE_APP })
@@ -193,63 +286,126 @@ async function startMobile(cx: PorteCx, g: Gate, m: GateMobile): Promise<void> {
   await setMobile(cx, g, { etat: 'question' })
   const tous = await devicesOf(cx, g.ref, app)
   const candidats = rankDevices(tous, app)
-  if (!candidats.length) {
-    return setMobile(cx, g, {
-      etat: 'erreur',
-      note: `aucun appareil ${app.plateformes.join(' ou ')} : branchez un téléphone (adb ou Xcode) ou créez un émulateur / simulateur`,
-    })
+  if (!candidats.length) return setMobile(cx, g, aucunAppareil(app))
+  const lancement = await lancementOf(cx, g.ref, app)
+  const choix = await choisir(cx, g, m, { app, candidats, lancement, garde: retrouveChoix(graph?.projet.verif?.mobile, candidats, lancement.configs) })
+  if (choix) await demarrerEtLancer(cx, g, m, { ...choix, schemas: lancement.schemas }, tous)
+}
+
+const aucunAppareil = (app: MobileApp): Partial<GateMobile> => ({
+  etat: 'erreur',
+  note: `aucun appareil ${app.plateformes.join(' ou ')} : branchez un téléphone (adb ou Xcode) ou créez un émulateur / simulateur`,
+})
+
+/**
+ * La question de lancement : le choix gardé en un tap s'il vaut encore (« Lancer (staging sur SM A515F) », Changer, Pas cette fois),
+ * sinon la configuration puis l'appareil. Le choix est gardé dans projet.verif.mobile ; sans choix, la preuve passe en refus ou fermée.
+ */
+async function choisir(cx: PorteCx, g: Gate, m: GateMobile, o: Offre): Promise<Choix | undefined> {
+  const rapide = await questionGardee(cx, g, o)
+  if (m.etat !== 'question') return undefined
+  const r = rapide ?? (await questionComplete(cx, g, o))
+  if (m.etat !== 'question') return undefined
+  if ('how' in r) return void (await setMobile(cx, g, noAnswer(r.how)))
+  await garderChoix(cx, g, r.choix)
+  return r.choix
+}
+
+/** Le choix gardé reproposé en un tap, quand il y a quelque chose à changer (plusieurs appareils ou configurations) ; undefined : Changer. */
+async function questionGardee(cx: PorteCx, g: Gate, o: Offre): Promise<Reponse | undefined> {
+  const garde = aChanger(o) ? o.garde : undefined
+  if (!garde) return undefined
+  const lancer = `Lancer (${etiquetteChoix(garde)})`
+  const r = await askGate(cx, g, `Preuve mobile : relancer l’app ${frameworkLabel(o.app.framework)} de ${g.ref.nom} comme la dernière fois (${etiquetteChoix(garde)}) ? Le vérificateur l’observera en direct.`, [lancer, CHANGER, PAS], NON, 'Preuve mobile : lancer comme la dernière fois ?')
+  if (r.answer === lancer) return { choix: garde }
+  return r.answer === CHANGER ? undefined : { how: r.how }
+}
+
+/** Y a-t-il de quoi changer : plusieurs appareils ou plusieurs configurations ? Sinon, la question simple suffit. */
+const aChanger = (o: Offre) => o.candidats.length > 1 || o.lancement.configs.length > 1
+
+/** La configuration (s'il y en a plusieurs), puis l'appareil (déjà dit dans la question de configuration s'il est seul). */
+async function questionComplete(cx: PorteCx, g: Gate, o: Offre): Promise<Reponse> {
+  const c = await questionConfig(cx, g, o)
+  if ('how' in c) return c
+  if (c.demandee && o.candidats.length === 1) return { choix: { appareil: o.candidats[0]!, config: c.config } }
+  return questionAppareil(cx, g, o, c.config)
+}
+
+/** La configuration de lancement : la seule sans question ; plusieurs, l'utilisateur choisit (la première détectée d'abord). */
+async function questionConfig(cx: PorteCx, g: Gate, o: Offre): Promise<{ config?: ConfigLancement | undefined; demandee: boolean } | { how: Comment }> {
+  const configs = o.lancement.configs.slice(0, APPAREILS_MAX)
+  if (configs.length < 2) return { config: configs[0], demandee: false }
+  const sur = o.candidats.length === 1 ? ` sur ${deviceLabel(o.candidats[0]!)}` : ''
+  const r = await askGate(cx, g, `Lancer l’app ${frameworkLabel(o.app.framework)} de ${g.ref.nom}${sur} pour la preuve mobile : avec quelle configuration (${configs[0]!.origine}) ? Le vérificateur l’observera en direct.`, [...configs.map(c => c.nom), PAS], NON, 'Preuve mobile : quelle configuration ?')
+  const config = configs.find(c => c.nom === r.answer)
+  return config ? { config, demandee: true } : { how: r.how }
+}
+
+/**
+ * L'appareil : un seul candidat, « Lancer » ; plusieurs, le choix de l'appareil (un émulateur éteint est démarré avec sa fenêtre).
+ * La configuration retenue est dite dans la question.
+ */
+async function questionAppareil(cx: PorteCx, g: Gate, o: Offre, config: ConfigLancement | undefined): Promise<Reponse> {
+  const nom = `${frameworkLabel(o.app.framework)} de ${g.ref.nom}${config ? ` (${config.nom})` : ''}`
+  if (o.candidats.length === 1) return questionSeul(cx, g, o.candidats[0]!, nom, config)
+  const options = o.candidats.slice(0, APPAREILS_MAX)
+  const r = await askGate(cx, g, `Lancer l’app ${nom} pour la preuve mobile : sur quel appareil ? Le vérificateur l’observera en direct (un émulateur éteint est démarré avec sa fenêtre).`, [...options.map(deviceLabel), PAS], NON, 'Preuve mobile : sur quel appareil ?')
+  const appareil = options.find(d => deviceLabel(d) === r.answer)
+  return appareil ? { choix: { appareil, config } } : { how: r.how }
+}
+
+/** Un seul appareil : Lancer, ou Démarrer pour un émulateur éteint. */
+async function questionSeul(cx: PorteCx, g: Gate, d: Appareil, nom: string, config: ConfigLancement | undefined): Promise<Reponse> {
+  const question =
+    d.etat === 'connecte'
+      ? `Lancer l’app ${nom} sur ${deviceLabel(d)} ? Le vérificateur l’observera en direct sur l’appareil pour la preuve mobile.`
+      : `Démarrer ${deviceLabel(d)} (sa fenêtre s’ouvrira) puis y lancer l’app ${nom} ? Le vérificateur l’observera en direct pour la preuve mobile.`
+  const r = await askGate(cx, g, question, ['Lancer', PAS], NON, 'Preuve mobile : lancer l’app sur l’appareil ?')
+  return r.answer === 'Lancer' ? { choix: { appareil: d, config } } : { how: r.how }
+}
+
+/** Une ProjetVerif vide, pour garder un choix avant toute commande confirmée (sans `confirme` : la confirmation reste à faire). */
+const VERIF_VIDE: ProjetVerif = { commandes: [], manifestes: {}, instables: [], pieges: [], bases: [] }
+
+/** Le choix gardé dans projet.verif.mobile, pour le flow suivant. */
+async function garderChoix(cx: PorteCx, g: Gate, c: Choix): Promise<void> {
+  const le = new Date(await cx.now()).toISOString()
+  await cx.saveVerif(g.ref, v => ({ ...(v ?? VERIF_VIDE), mobile: choixAGarder(c, le) })).catch(cx.avale('mobile.choix'))
+}
+
+/**
+ * Démarre l'émulateur choisi s'il est éteint, puis lance l'app avec la configuration retenue (argsPour : sur iOS, --flavor seulement
+ * si un schéma Xcode du même nom existe).
+ */
+async function demarrerEtLancer(cx: PorteCx, g: Gate, m: GateMobile, c: Choix & { schemas: string[] }, tous: Appareil[]): Promise<void> {
+  m.appareil = c.appareil
+  if (c.appareil.etat !== 'connecte' && !(await allumer(cx, g, m, c.appareil, tous))) return
+  const d = m.appareil!
+  // Le code du flow est dans le worktree voisin quand il y écrit (v3.15) : l'app part de là.
+  const cwd = (await adopteWorktree(cx, g)) ?? g.ref.racine
+  const argv = runCommand(m.app!, d, envDepuis(argsPour(c.config, d.plateforme, c.schemas), g.ref.racine, cwd))
+  m.config = c.config?.nom
+  await setMobile(cx, g, { etat: 'installation', commande: commandeMobile(argv) })
+  cx.toast(`revo-flow : lancement de l’app sur ${d.nom} ; le premier build peut être long (${Math.round(MOBILE_ATTENTE_MS / 60_000)} min au plus)`, { timeoutMs: 10_000 })
+  await spawnApp(cx, g, m, argv, cwd)
+}
+
+/** Allume l'émulateur ou le simulateur choisi ; false s'il ne s'allume pas (erreur dite) ou si la preuve a changé d'état entre-temps. */
+async function allumer(cx: PorteCx, g: Gate, m: GateMobile, choisi: Appareil, tous: Appareil[]): Promise<boolean> {
+  await setMobile(cx, g, { etat: 'demarrage' })
+  cx.toast(`revo-flow : démarrage de ${choisi.nom}, sa fenêtre s’ouvre`)
+  const allume = await bootEmulator(cx, g, m, m.app!, choisi, tous)
+  if (etatRelu(m) !== 'demarrage') return false
+  if (!allume) {
+    await m.stopEmulateur?.().catch(() => undefined)
+    await setMobile(cx, g, { etat: 'erreur', note: `${choisi.nom} ne s’est pas allumé en ${Math.round(EMULATEUR_ATTENTE_MS / 1000)} s` })
+    return false
   }
-  const no = { headless: 'Pas cette fois', dismissed: 'Pas cette fois' }
-  const nom = frameworkLabel(app.framework)
-  let choisi: Appareil | undefined
-  let how: 'utilisateur' | 'headless' | 'ferme' = 'utilisateur'
-  if (candidats.length === 1) {
-    const d = candidats[0]!
-    const r = await askGate(
-      cx,
-      g,
-      d.etat === 'connecte'
-        ? `Lancer l’app ${nom} de ${g.ref.nom} sur ${deviceLabel(d)} ? Le vérificateur l’observera en direct sur l’appareil pour la preuve mobile.`
-        : `Démarrer ${deviceLabel(d)} (sa fenêtre s’ouvrira) puis y lancer l’app ${nom} de ${g.ref.nom} ? Le vérificateur l’observera en direct pour la preuve mobile.`,
-      ['Lancer', 'Pas cette fois'],
-      no,
-      'Preuve mobile : lancer l’app sur l’appareil ?',
-    )
-    if (m.etat !== 'question') return
-    how = r.how
-    if (r.answer === 'Lancer') choisi = d
-  } else {
-    const options = candidats.slice(0, APPAREILS_MAX)
-    const r = await askGate(
-      cx,
-      g,
-      `Lancer l’app ${nom} de ${g.ref.nom} pour la preuve mobile : sur quel appareil ? Le vérificateur l’observera en direct (un émulateur éteint est démarré avec sa fenêtre).`,
-      [...options.map(deviceLabel), 'Pas cette fois'],
-      no,
-      'Preuve mobile : sur quel appareil ?',
-    )
-    if (m.etat !== 'question') return
-    how = r.how
-    choisi = options.find(d => deviceLabel(d) === r.answer)
-  }
-  if (!choisi) return setMobile(cx, g, noAnswer(how))
-  m.appareil = choisi
-  if (choisi.etat !== 'connecte') {
-    await setMobile(cx, g, { etat: 'demarrage' })
-    cx.toast(`revo-flow : démarrage de ${choisi.nom}, sa fenêtre s’ouvre`)
-    const allume = await bootEmulator(cx, g, m, app, choisi, tous)
-    if (etatRelu(m) !== 'demarrage') return
-    if (!allume) {
-      await m.stopEmulateur?.().catch(() => undefined)
-      return setMobile(cx, g, { etat: 'erreur', note: `${choisi.nom} ne s’est pas allumé en ${Math.round(EMULATEUR_ATTENTE_MS / 1000)} s` })
-    }
-    // L'émulateur à éteindre en fin de flow est celui qui s'est connecté (emulator-5554), pas le nom de l'AVD.
-    m.appareil = allume
-    m.emulateur = allume
-  }
-  await setMobile(cx, g, { etat: 'installation', commande: commandeMobile(runCommand(app, m.appareil)) })
-  cx.toast(`revo-flow : lancement de l’app sur ${m.appareil.nom} ; le premier build peut être long (${Math.round(MOBILE_ATTENTE_MS / 60_000)} min au plus)`, { timeoutMs: 10_000 })
-  await spawnApp(cx, g, m, app, m.appareil)
+  // L'émulateur à éteindre en fin de flow est celui qui s'est connecté (emulator-5554), pas le nom de l'AVD.
+  m.appareil = allume
+  m.emulateur = allume
+  return true
 }
 
 /**
@@ -314,82 +470,112 @@ async function androidBooted(cx: PorteCx, d: Appareil, os: 'windows' | 'posix'):
 
 /**
  * Lance l'app sur l'appareil ($.process.spawn, cmd /c sous Windows) et lit sa sortie en fond, comme spawnServer : app à l'écran
- * (appReadyFromOutput) → pret ; échec de build ou de pose, processus mort ou 15 min sans signe (MOBILE_ATTENTE_MS : le premier build Gradle
- * est long) → erreur (le processus est arrêté). Rend
- * quand l'issue est connue ; la lecture continue ensuite (le journal du vérificateur la lit). Jamais d'exception.
+ * (appReadyFromOutput) → pret ; échec de build ou de pose (appFailedFromOutput : flavor, .apk introuvable…), processus mort ou 15 min
+ * sans signe (MOBILE_ATTENTE_MS : le premier build Gradle est long) → erreur (le processus est arrêté), avec la commande essayée.
+ * Rend quand l'issue est connue ; la lecture continue ensuite (le journal du vérificateur la lit). Jamais d'exception.
  */
-async function spawnApp(cx: PorteCx, g: Gate, m: GateMobile, app: MobileApp, d: Appareil): Promise<void> {
+async function spawnApp(cx: PorteCx, g: Gate, m: GateMobile, argv: string[], cwd: string): Promise<void> {
   const os = (await cx.isWindows()) ? 'windows' : 'posix'
-  const argv = runCommand(app, d)
   let proc: unknown
   try {
-    proc = await cx.spawn({ argv: withShell(argv, os), cwd: g.ref.racine })
+    proc = await cx.spawn({ argv: withShell(argv, os), cwd })
   } catch (err) {
-    return setMobile(cx, g, { etat: 'erreur', note: `lancement impossible : ${errText(err)}` })
+    return setMobile(cx, g, { etat: 'erreur', note: avecCommande(m, `lancement impossible : ${errText(err)}`) })
   }
   const it = iteratorOf(proc)
   if (!it) return setMobile(cx, g, { etat: 'erreur', note: 'lancement impossible : sortie de l’app illisible' })
-  let isStopped = false
-  const stop = async () => {
-    if (isStopped) return
-    isStopped = true
-    const call = (target: unknown, name: 'return' | 'kill') => {
-      try {
-        const fn = (target as Record<string, unknown> | null)?.[name]
-        if (typeof fn === 'function') void Promise.resolve(fn.call(target)).catch(() => undefined)
-      } catch {
-        // déjà fermé
-      }
-    }
-    call(it, 'return')
-    if (proc !== it) call(proc, 'return')
-    call(proc, 'kill')
+  const suivi: Suivi = { isStopped: false, isSettled: false }
+  suivi.arret = arretDe(proc, it, suivi)
+  m.stop = suivi.arret
+  if (m.etat !== 'installation') return suivi.arret()
+  await suivreApp(cx, g, m, it, suivi)
+}
+
+/** Le suivi d'une app lancée : arrêtée (par revo-flow ou morte), issue connue (prête ou en erreur), son arrêt et le délai à annuler. */
+type Suivi = { isStopped: boolean; isSettled: boolean; arret?: () => Promise<void>; annule?: () => void }
+type Issue = (patch: Partial<GateMobile>, kill?: boolean) => Promise<void>
+
+/** La note d'un lancement raté, avec la configuration et la commande essayées (v3.15). */
+function avecCommande(m: GateMobile, note: string): string {
+  if (!m.commande) return note
+  return `${note} ; ${m.config ? `configuration « ${m.config} » essayée` : 'commande essayée'} : ${m.commande}`
+}
+
+/** Appelle return ou kill sur l'itérateur ou le processus, au mieux. */
+function appelle(target: unknown, name: 'return' | 'kill') {
+  try {
+    const fn = (target as Record<string, unknown> | null)?.[name]
+    if (typeof fn === 'function') void Promise.resolve(fn.call(target)).catch(() => undefined)
+  } catch {
+    // déjà fermé
   }
-  m.stop = stop
-  if (m.etat !== 'installation') {
-    await stop()
-    return
+}
+
+/** L'arrêt de l'app lancée : l'itérateur fermé, puis le processus, une seule fois. */
+function arretDe(proc: unknown, it: AsyncIterator<unknown>, suivi: Suivi): () => Promise<void> {
+  return async () => {
+    if (suivi.isStopped) return
+    suivi.isStopped = true
+    appelle(it, 'return')
+    if (proc !== it) appelle(proc, 'return')
+    appelle(proc, 'kill')
   }
-  await new Promise<void>(resolve => {
-    let isSettled = false
-    let timer: { cancel?: () => void } | undefined
-    const settle = async (patch: Partial<GateMobile>, kill = false) => {
-      if (isSettled) return
-      isSettled = true
-      timer?.cancel?.()
-      if (kill) await stop()
-      await setMobile(cx, g, patch)
-      if (patch.etat === 'pret') cx.toast(`revo-flow : app à l’écran sur ${d.nom}, le vérificateur la regarde`)
-      resolve()
-    }
-    timer = cx.after(MOBILE_ATTENTE_MS, () => void settle({ etat: 'erreur', note: `l’app n’est pas à l’écran après ${Math.round(MOBILE_ATTENTE_MS / 60_000)} min` }, true)) as unknown as
+}
+
+/** Attend l'issue du lancement (prête, échec dans la sortie, processus mort ou délai dépassé) ; la sortie reste lue ensuite. */
+function suivreApp(cx: PorteCx, g: Gate, m: GateMobile, it: AsyncIterator<unknown>, suivi: Suivi): Promise<void> {
+  return new Promise<void>(resolve => {
+    const issue = issueDe(cx, g, m, suivi, resolve)
+    const timer = cx.after(MOBILE_ATTENTE_MS, () => void issue({ etat: 'erreur', note: avecCommande(m, `l’app n’est pas à l’écran après ${Math.round(MOBILE_ATTENTE_MS / 60_000)} min`) }, true)) as unknown as
       | { cancel?: () => void }
       | undefined
-    void (async () => {
-      try {
-        for (;;) {
-          const r = await it.next()
-          if (r.done) break
-          m.sortie = (m.sortie + chunkText(r.value)).slice(-MOBILE_SORTIE_MAX)
-          if (isSettled) continue
-          const ready = appReadyFromOutput(m.sortie)
-          if (ready) await settle({ etat: 'pret', ...(ready.vmService ? { vmService: ready.vmService } : {}) })
-          else {
-            const failed = appFailedFromOutput(m.sortie)
-            if (failed) await settle({ etat: 'erreur', note: failed }, true)
-          }
-        }
-      } catch {
-        // la sortie est perdue : le processus aussi
-      }
-      if (isStopped) return
-      isStopped = true
-      const note = `l’app s’est arrêtée : ${lastLine(m.sortie)}`
-      if (!isSettled) await settle({ etat: 'erreur', note })
-      // Morte après avoir été à l'écran : la preuve mobile n'a plus d'app, les actions sont refusées.
-      else if (m.etat === 'pret') await setMobile(cx, g, { etat: 'erreur', note })
-    })().catch(cx.avale('mobile.processus'))
+    suivi.annule = () => timer?.cancel?.()
+    void lireSortie(cx, g, m, it, suivi, issue).catch(cx.avale('mobile.processus'))
   })
+}
+
+/** L'issue du lancement, une seule fois : le délai annulé, l'app arrêtée si demandé, la preuve mise à jour, l'attente rendue. */
+function issueDe(cx: PorteCx, g: Gate, m: GateMobile, suivi: Suivi, resolve: () => void): Issue {
+  return async (patch, kill = false) => {
+    if (suivi.isSettled) return
+    suivi.isSettled = true
+    suivi.annule?.()
+    if (kill) await suivi.arret?.()
+    await setMobile(cx, g, patch)
+    if (patch.etat === 'pret') cx.toast(`revo-flow : app à l’écran sur ${m.appareil?.nom ?? 'l’appareil'}, le vérificateur la regarde`)
+    resolve()
+  }
+}
+
+/** Ce que la sortie dit : l'app à l'écran (pret), un échec (erreur, l'app arrêtée), ou rien encore. */
+function issueDeSortie(m: GateMobile): { patch: Partial<GateMobile>; kill: boolean } | undefined {
+  const ready = appReadyFromOutput(m.sortie)
+  if (ready) return { patch: { etat: 'pret', ...(ready.vmService ? { vmService: ready.vmService } : {}) }, kill: false }
+  const failed = appFailedFromOutput(m.sortie)
+  return failed ? { patch: { etat: 'erreur', note: avecCommande(m, failed) }, kill: true } : undefined
+}
+
+/** Lit la sortie de l'app jusqu'à sa fin : chaque morceau gardé (8 000 caractères) et jugé tant que l'issue n'est pas connue. */
+async function lireSortie(cx: PorteCx, g: Gate, m: GateMobile, it: AsyncIterator<unknown>, suivi: Suivi, issue: Issue): Promise<void> {
+  try {
+    for (let r = await it.next(); !r.done; r = await it.next()) {
+      m.sortie = (m.sortie + chunkText(r.value)).slice(-MOBILE_SORTIE_MAX)
+      const vu = suivi.isSettled ? undefined : issueDeSortie(m)
+      if (vu) await issue(vu.patch, vu.kill)
+    }
+  } catch {
+    // la sortie est perdue : le processus aussi
+  }
+  await finDeSortie(cx, g, m, suivi, issue)
+}
+
+/** La sortie s'est tue : sans issue, l'app s'est arrêtée (erreur) ; morte après avoir été à l'écran, la preuve n'a plus d'app. */
+async function finDeSortie(cx: PorteCx, g: Gate, m: GateMobile, suivi: Suivi, issue: Issue): Promise<void> {
+  if (suivi.isStopped) return
+  suivi.isStopped = true
+  const note = avecCommande(m, `l’app s’est arrêtée : ${lastLine(m.sortie)}`)
+  if (!suivi.isSettled) await issue({ etat: 'erreur', note })
+  else if (m.etat === 'pret') await setMobile(cx, g, { etat: 'erreur', note })
 }
 
 /**

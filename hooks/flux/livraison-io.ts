@@ -43,7 +43,7 @@ import { brancheParDefaut } from '../merge'
 import { relTo } from '../util'
 import type { Avale } from '../erreurs'
 import { normalizePath, parseStatus } from '../cache/store'
-import type { Comment, Gate } from '../verif/porte-base'
+import { departDe, racineDe, type Comment, type Gate } from '../verif/porte-base'
 
 type $ = EngineInterface
 
@@ -209,7 +209,8 @@ async function demandeOuverte(cx: LivraisonCx, racine: string, ops: OpsForge, ou
  */
 export async function livrer(cx: LivraisonCx, flow: Flow, verif: VerifJournal | undefined, g: Gate | undefined, rapport: string | undefined) {
   if (!livrable(cx, flow, verif, g, rapport) || !rapport) return
-  const racine = g.ref.racine
+  // Le worktree voisin où le flow a écrit (v3.15) : la livraison part de là.
+  const racine = racineDe(g)
   const git = (args: string[], timeoutMs?: number) => commande(cx, racine, ['git', '-c', 'core.quotepath=false', ...args], timeoutMs)
   const connectee = await forgeConnectee(cx, racine)
   if (!connectee) return
@@ -218,7 +219,7 @@ export async function livrer(cx: LivraisonCx, flow: Flow, verif: VerifJournal | 
   if (!lecture.ok) return
   const statut = parseStatus(lecture.stdout)
   const marques = (await cx.entrees()).map(x => relTo(racine, x.path)).filter((p): p is string => !!p && !/^(~|\.\.)(\/|$)/.test(p))
-  const { fichiers, dejaSales, horsOutils } = fichiersDeLivraison(marques, statut, g.departComplet)
+  const { fichiers, dejaSales, horsOutils } = fichiersDeLivraison(marques, statut, departDe(g))
   if (!fichiers.length) return
   const courante = (await git(['rev-parse', '--abbrev-ref', 'HEAD'])).stdout.trim()
   if (!courante) return

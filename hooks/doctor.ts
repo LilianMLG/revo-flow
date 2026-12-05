@@ -266,18 +266,26 @@ function webLines(w: WebDispo): string[] {
   return [ligne('Web', `${commandeText(s)} · ${port} · ${s.origine} · preuve web au vérificateur sur votre accord · outils : ${outils}`), suite(login)]
 }
 
-/** La rubrique Mobile : l'app détectée, les appareils du poste (téléphone branché, émulateur, simulateur) et ce que fera le vérificateur. */
+/** Les outils du vérificateur sur l'appareil, selon l'option mobile. */
+const outilsMobile = (option: MobileDispo['option']) =>
+  option === 'mcp' ? `outil mobile de revo-flow (capture, arbre, journal, gestes), et mobile-mcp (npx ${MOBILE_MCP_PAQUET})` : 'outil mobile de revo-flow (capture, arbre, journal, gestes)'
+
+/** Les appareils du poste, ou ce qu'il faut faire quand il n'y en a pas. */
+const appareilsMobile = (m: MobileDispo) =>
+  m.appareils?.length ? `appareils : ${m.appareils.map(deviceLabel).join(', ')}` : 'aucun appareil vu : branchez un téléphone (adb ou Xcode) ou créez un émulateur / simulateur'
+
+/**
+ * La rubrique Mobile : l'app détectée, les appareils du poste (téléphone branché, émulateur, simulateur), la commande de lancement retenue
+ * (v3.15) et ce que fera le vérificateur.
+ */
 function mobileLines(m: MobileDispo): string[] {
   if (m.option === 'off') return [ligne('Mobile', 'preuve mobile désactivée (option mobile)')]
   const app = m.app
   if (!app) return [ligne('Mobile', 'aucune app mobile détectée (ni pubspec.yaml Flutter, ni react-native ou expo) : pas de preuve mobile')]
-  const outils = m.option === 'mcp' ? `outil mobile de revo-flow (capture, arbre, journal, gestes), et mobile-mcp (npx ${MOBILE_MCP_PAQUET})` : 'outil mobile de revo-flow (capture, arbre, journal, gestes)'
-  const appareils = m.appareils?.length
-    ? `appareils : ${m.appareils.map(deviceLabel).join(', ')}`
-    : 'aucun appareil vu : branchez un téléphone (adb ou Xcode) ou créez un émulateur / simulateur'
   return [
-    ligne('Mobile', `app ${frameworkLabel(app.framework)} (${app.origine}, ${app.plateformes.join(' et ')}) · preuve mobile au vérificateur sur votre accord, en direct sur l’appareil · outils : ${outils}`),
-    suite(appareils),
+    ligne('Mobile', `app ${frameworkLabel(app.framework)} (${app.origine}, ${app.plateformes.join(' et ')}) · preuve mobile au vérificateur sur votre accord, en direct sur l’appareil · outils : ${outilsMobile(m.option)}`),
+    suite(appareilsMobile(m)),
+    ...(m.lancement ? [suite(`lancement : ${m.lancement}`)] : []),
   ]
 }
 
