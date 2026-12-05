@@ -66,6 +66,8 @@ Sans `/revo-flow`, le mod ne fait rien, sauf la **garde anti-merge** (voir plus 
 | `/revo-flow stop` | arrête vraiment : les agents en cours (TaskStop) et le tour de l'orchestrateur, après confirmation (Échap : rien ne change), puis retire la barre et le panneau |
 | `/revo-flow doctor` | ce que le mod a trouvé sur le projet courant : stack, commandes de vérification, base de référence, cache, agents installés, porte de fin (v3.10 : la ligne « Porte de fin » quand un plugin géré a sauté le hook Stop), preuve à l'exécution (ligne `Web` : commande et port détectés, d'où ils viennent, outils, état de `REVO_WEB_LOGIN` ; ou « aucun serveur de dev détecté (pas de script dev) : pas de preuve web » ; ou « preuve web désactivée (option web) » ; sur une app mobile, ligne `Mobile` à la place : framework, plateformes, appareils vus (téléphone branché, émulateur, simulateur) ; c'est la seule commande qui liste les appareils), Code Mode (actif ou non), rubrique `Coffre` (« désactivé » sans coffre ; sinon une ligne par coffre, `Cerveau : 412 notes`, « pas encore indexé » tant que l'index n'est pas chargé ou « illisible (raison) », puis `exclus : … · écriture dans Cerveau/revo-flow/Flows` ou « lecture seule » ; aucune lecture du coffre), pièges ; lecture seule, rien n'est lancé ni modifié |
 | `/revo-flow papercuts [clear]` | les papercuts signalés par les agents sur le projet courant (v3.7) ; `clear` les efface après confirmation |
+| `/revo-flow bilan [n]` | les n derniers flows du projet courant (30 par défaut) : solides, fragiles ou rouges, ce qui a cloché, les échecs qui reviennent et le score par version de revo-flow (v3.13) |
+| `/revo-flow gout [clear]` | le goût de l'utilisateur, tiré de ses refus, global et pour le projet courant (v3.13) ; `clear` l'efface après confirmation |
 | `/revo-flow steward` | écrit `.claude/skills/steward/SKILL.md`, les règles maison des PR lues par le suivi de `/ship` et `/steward` (Mac, Linux) et par PR Steward dans le cloud : papercuts du projet vus au moins 2 fois (avec leur contournement ou correctif), commandes de vérification confirmées à lancer avant de pousser, tests instables, pièges ; le bloc généré est entre deux marqueurs, le reste du fichier (tes propres règles) est gardé ; écrit après confirmation, jamais commité (à toi de le faire) |
 | `/revo-flow version` | la version du mod |
 | `/revo-flow cache` | le graphe du projet courant : panneau (section « Cache » dépliée) et texte dans le terminal |
@@ -330,6 +332,18 @@ Idée tirée de l'article d'Uber Engineering du 24 novembre 2026 sur l'évaluati
 - **`/revo-flow papercuts`** liste ceux du projet ; **`/revo-flow papercuts clear`** les efface après confirmation.
 - **Option `papercuts`** (`/config`, oui par défaut) : `non` retire l'outil, la consigne, le suivi des échecs et l'alerte ; la réponse bornée reste.
 
+### Bilan des flows et goût de l'utilisateur (v3.13)
+
+Trois idées tirées de l'article de Greg Isenberg sur les agents : relire les dernières sessions et regrouper les échecs qui reviennent, ne garder un changement que si le score monte (les évals), et un fichier de goût qui se remplit par les refus.
+
+- **Rapport lisible par la machine** : chaque rapport de flow finit par un bloc invisible d'une ligne, `<!-- revo-flow:bilan {…} -->` : version de revo-flow, projet, date de fin, mode léger, porte (`verte`, `rouge`, `acceptee`, `absente`), porte aveugle (aucune commande n'a concerné de fichier, ou aucun fichier vu), compte des critères (ok, ko, non vérifiables, sans verdict), revue d'architecture, triches, preuves mobile et web (`ok` ou `ratee`), agents, coût.
+- **`/revo-flow bilan [n]`** relit les n derniers rapports du projet courant (30 par défaut). Les rapports d'avant la 3.13, sans bloc, sont lus dans leurs sections et rangés sous « avant 3.13 ». Une ligne par flow : date, titre, verdict et ce qui a cloché (« 3 critères non vérifiables, triche ×2, porte aveugle »). **solide** : porte verte, non aveugle, tous les critères ok (aucun en mode léger), architecture conforme ou mode léger, aucune triche ; **fragile** : porte verte sans plus ; **rouge** sinon. Puis les 5 échecs les plus fréquents, avec leur nombre de flows.
+- **Score par version (l'éval)** : pour chaque version, le nombre de flows, % solides, % de critères prouvés, % non vérifiables ou sans verdict, triches par flow. La dernière version est comparée à la précédente : « garde » si % solides monte sans que % prouvés baisse, « à revoir » si l'un baisse, « stable » sinon, « trop peu de flows » sous 5 flows.
+- **Le goût** : quand tu refuses ou fais refaire un résultat (« non », « refais », « pas comme ça », PR refusée, maquette rejetée), l'orchestrateur appelle l'outil `mcp__revo-flow__gout` (action `noter`) : ce qui a été refusé, pourquoi en une phrase, et la règle « toujours … » ou « jamais … » si elle se dégage. Les secrets sont masqués, chaque texte tronqué à 300 caractères ; un sous-agent ne peut pas l'appeler.
+- **Rangement** : dans le store du plugin, à côté des papercuts (`gout:<projet>`, ou `gout:global` avec `portee: global`), 50 au plus chacun. Deux refus pour la même raison (à la casse et à la ponctuation près) sont fusionnés : « vu ×n » monte.
+- **Retour aux flows suivants** : au lancement de `/revo-flow`, « Goût de l'utilisateur (refus passés) » entre dans le contexte de l'orchestrateur, 15 entrées au plus, le global puis le projet, les plus vues et les plus récentes d'abord. Sa consigne lui dit de le transmettre aux agents qui produisent du visible (texte, UI, doc).
+- **`/revo-flow gout`** liste le goût global et celui du projet ; **`/revo-flow gout clear`** efface celui du projet, ou tout, après confirmation.
+
 ### Revue d'architecture
 
 Depuis la v3.2, chaque flow vérifié finit par une **revue d'architecture obligatoire** : le vérificateur juge l'étape **ARCHI** en plus des critères. Le code de la branche (ou de la PR) respecte-t-il l'architecture du projet ? Même sans critère dans le plan, le vérificateur est lancé pour cette revue.
@@ -422,17 +436,19 @@ revo-flow/
 │   └── types/             écrit par Claude Code au chargement (ignoré par git)
 ├── hooks/                 le code du mod, chargé par le moteur
 │   ├── hooks.json         désigne le module d'entrée
-│   ├── register.tsx       entrée : commande /revo-flow, outils plan, step, cache et verif, suivi des agents
+│   ├── register.tsx       entrée : commande /revo-flow, outils plan, step, cache, verif, papercut et gout, suivi des agents
 │   ├── doctor.ts          /revo-flow doctor : ce que le mod a détecté et fera sur le projet
 │   ├── rapport.ts         le rapport de flow en markdown
 │   ├── reprise.ts         reprise d'un flow après redémarrage : instantané, flow restauré, question
 │   ├── budget.ts          budget par flow : estimation, plafond, alerte et question
 │   ├── livraison.ts       livraison en fin de flow : forge, branche, message de commit, fichiers du flow, question, gh pr create
 │   ├── papercut.ts        papercuts et trajectoire : fiche, fusion, rappel aux flows suivants, détection d'un agent bloqué, réponse bornée
+│   ├── bilan.ts           bilan des flows (v3.13) : bloc revo-flow:bilan, lecture des rapports, verdicts, échecs récurrents, score par version
+│   ├── gout.ts            goût de l'utilisateur (v3.13) : fiche d'un refus, fusion, brief de l'orchestrateur
 │   ├── coffre.ts          coffre Obsidian (v3.9), module pur : réglages, lecture d'une note, index, recherche, brief, extrait par agent, lecture par parties
 │   ├── coffre-note.ts     note de flow du coffre : rendu, nom unique, liens, hub « Flows revo-flow », lecture de noter
 │   ├── secrets.ts         masque des secrets, appliqué à tout ce qui sort du coffre ou y entre
-│   ├── flux/              entrées-sorties (journal, livraison, papercuts, reprise, coffre) à travers un contexte passé par register.tsx : jamais de `$` ici
+│   ├── flux/              entrées-sorties (journal, livraison, papercuts, goût, bilan, reprise, coffre) à travers un contexte passé par register.tsx : jamais de `$` ici
 │   │   ├── coffre-io.ts       parcours borné du disque, index en mémoire, brief, extrait, outil coffre, toast unique
 │   │   └── coffre-note-io.ts  écriture de la note de flow et du hub après la porte
 │   ├── merge.ts           garde anti-merge : lecture de la commande shell, refus du merge et du push sur la branche par défaut
@@ -456,6 +472,8 @@ revo-flow/
 │   ├── doctor.test.ts
 │   ├── rapport.test.ts
 │   ├── papercut.test.ts   papercuts, trajectoire, consignes
+│   ├── bilan.test.ts      lecture des rapports (anciens et avec bloc), verdicts, score par version, /revo-flow bilan
+│   ├── gout.test.ts       goût : validation, fusion, brief, outil et commande gout
 │   ├── coffre*.test.ts    coffre Obsidian : coffre, coffre-note, coffre-flow, coffre-note-flow
 │   ├── secrets.test.ts    masque des secrets
 │   ├── agents/            catalogue.test.ts

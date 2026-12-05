@@ -1,7 +1,8 @@
 // Le rapport de flow (docs/rd-v3 §2.4) : un markdown écrit en fin de flow, à côté du plan, qui sert de description de MR.
 // Pur : une mise en forme de ce que le flow sait déjà (agents, fichiers, porte, critères, cache), aucune collecte.
-import type { ArchiView, CacheStats, Critere, CritereVerdict, Entry, Flow, GardeDeclenchement, Lead, MobileView, VerifErreur, VerifJournal, VerifResultat, WebView } from '../types'
+import type { ArchiView, CacheStats, Critere, CritereVerdict, Entry, Flow, GardeDeclenchement, Lead, MobileView, VerifErreur, VerifEtatCommande, VerifJournal, VerifResultat, WebView } from '../types'
 import type { CoffreBilan, CoffreRaison } from '../types/coffre'
+import { blocBilan, type BilanArchi, type BilanFlow, type BilanPorte, type BilanPreuve } from './bilan'
 import { BUDGET_HONNETETE, type BudgetJournal } from './budget'
 import { MODELS, ecartAgentText, euros, fmt, fmtDuration, modelLabel, total } from './lib'
 import { papercutRapport, type Papercut } from './papercut'
@@ -55,6 +56,8 @@ export type RapportInput = {
   trajectoires?: { nom: string; appels: number; echecs: number }[]
   /** Le bilan du coffre Obsidian (v3.9) : notes servies, tokens injectés, note de flow ; absent sans coffre : pas de section « Coffre ». */
   coffre?: CoffreBilan
+  /** La version de revo-flow (plugin.json), reprise dans le bloc revo-flow:bilan (v3.13) ; absente si illisible. */
+  version?: string
 }
 
 const plural = (n: number, un: string, plusieurs: string) => `${n} ${n > 1 ? plusieurs : un}`
@@ -409,6 +412,77 @@ function costSection(flow: Flow, lead: Lead, date: string | undefined, cache: Ca
   return out
 }
 
+// ── Le bloc revo-flow:bilan (v3.13) : le rapport lisible par la machine, pour /revo-flow bilan ──
+
+const PORTE_BILAN: Record<VerifJournal['etat'], BilanPorte> = { verifie: 'verte', 'non-verifie': 'rouge', erreur: 'rouge', observe: 'absente', off: 'absente' }
+
+/** La porte du bilan : verte, rouge, rouge acceptée par l'utilisateur, ou absente (pas de porte, désactivée, seulement observée). */
+function porteBilan(verif: VerifJournal | undefined, accepte: boolean): BilanPorte {
+  if (!verif) return 'absente'
+  const p = PORTE_BILAN[verif.etat]
+  return p === 'rouge' && (accepte || verif.accepte === true) ? 'acceptee' : p
+}
+
+/** Une commande de la porte qui n'a reçu aucun fichier : sautée faute de fichier concerné. */
+const sansFichier = (c: VerifEtatCommande) => c.etat === 'saute' && /aucun fichier/.test(c.note ?? '')
+
+/** La porte aveugle : aucun fichier vu, ou aucune commande (hors score CRAP) qui ait concerné un fichier. */
+function porteAveugle(porte: RapportPorte | undefined, fichiers: number): boolean {
+  const cmds = (porte?.resultat?.commandes ?? []).filter(c => c.outil !== 'qualite')
+  return fichiers === 0 || (cmds.length > 0 && cmds.every(sansFichier))
+}
+
+/** Les critères du bilan : leur nombre, et combien sont ok, ko, non vérifiables ou sans verdict. */
+function criteresBilan(criteres: readonly Critere[] | undefined, verdicts: readonly CritereVerdict[] | undefined): BilanFlow['criteres'] {
+  const vs = (criteres ?? []).map(c => verdicts?.find(x => x.id === c.id)?.verdict ?? 'sans')
+  const n = (v: string) => vs.filter(x => x === v).length
+  return { total: vs.length, ok: n('ok'), ko: n('ko'), nonVerifiable: n('non-verifiable'), sansVerdict: n('sans') }
+}
+
+const ARCHI_BILAN: Record<ArchiView['verdict'], BilanArchi> = { ok: 'conforme', ko: 'ko', 'non-verifiable': 'ko', passee: 'absente', attente: 'absente' }
+
+/** La revue d'architecture du bilan : conforme, ko (ou non vérifiable), absente, ou remplacée par le mode léger. */
+function archiBilan(archi: ArchiView | undefined, leger: boolean): BilanArchi {
+  const a = archi ? ARCHI_BILAN[archi.verdict] : 'absente'
+  return a === 'absente' && leger ? 'leger' : a
+}
+
+/** Une preuve à l'exécution : ok avec au moins une capture, ratée si demandée sans capture, undefined si non demandée. */
+function preuveDe(v: { etat: string; captures: readonly string[] } | undefined): BilanPreuve | undefined {
+  if (!v || v.etat === 'non-demande') return undefined
+  return v.captures.length ? 'ok' : 'ratee'
+}
+
+function preuvesBilan(web: WebView | undefined, mobile: MobileView | undefined): BilanFlow['preuve'] {
+  const m = preuveDe(mobile)
+  const w = preuveDe(web)
+  return { ...(m ? { mobile: m } : {}), ...(w ? { web: w } : {}) }
+}
+
+/** Le coût du flow en dollars (orchestrateur et agents), à 4 décimales. */
+const coutUsd = (flow: Flow, lead: Lead) => Math.round((lead.costUsd + flow.agents.reduce((n, a) => n + a.costUsd, 0)) * 10_000) / 10_000
+
+/** Le bilan d'un flow, tel que /revo-flow bilan le relit (schéma 1). */
+export function bilanDuRapport(input: RapportInput): BilanFlow {
+  const { flow, verif, porte } = input
+  const leger = flow.leger === true
+  return {
+    v: 1,
+    ...(input.version ? { version: input.version } : {}),
+    projet: flow.project,
+    fin: new Date(flow.endedAt ?? flow.startedAt).toISOString(),
+    leger,
+    porte: porteBilan(verif, porte?.accepte === true),
+    porteAveugle: porteAveugle(porte, fichiersRapport(input).fichiers.length),
+    criteres: criteresBilan(input.criteres, input.verdicts),
+    archi: archiBilan(input.archi, leger),
+    triches: verif?.triches ?? 0,
+    preuve: preuvesBilan(input.web, input.mobile),
+    agents: flow.agents.length,
+    coutUsd: coutUsd(flow, input.lead),
+  }
+}
+
 /** Le rapport de flow en markdown : « En clair » en tête puis six sections, chacune dite absente en une ligne quand elle n'a rien à montrer. */
 export function rapportMarkdown(input: RapportInput): string {
   const { flow, lead, verif, porte, criteres, verdicts, cache, date, web, mobile, archi, horsPlan, budget } = input
@@ -433,5 +507,5 @@ export function rapportMarkdown(input: RapportInput): string {
     ...costSection(flow, lead, date, cache, budget),
   ]
     .join('\n')
-    .trimEnd() + '\n'
+    .trimEnd() + `\n\n${blocBilan(bilanDuRapport(input))}\n`
 }
