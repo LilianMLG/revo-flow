@@ -21,6 +21,11 @@ export type VerifIo = {
   read?(path: string): Promise<string>
   show?(commit: string, rel: string): Promise<string | undefined>
   now(): Promise<number>
+  /**
+   * Le verrou machine des tests (v3.16, garde-tests.ts), pris autour de chaque commande de tests : rend sa relâche, et une note si le
+   * verrou n'a pas été obtenu (la commande tourne quand même). Absent : pas de verrou.
+   */
+  verrouTests?(commande: string): Promise<{ relacher(): Promise<void>; note?: string }>
   os: 'windows' | 'posix'
   racine: string
   sorties: string
@@ -433,6 +438,20 @@ async function runCrap(io: VerifIo, cmd: VerifCommande, portee: Portee, commit: 
 }
 
 /**
+ * Une commande de tests tourne sous le verrou machine des tests (v3.16) : jamais en même temps qu'un agent ou une autre session. Le lint
+ * et le typage n'en prennent pas. Un verrou non obtenu laisse tourner la commande, avec une note ; la relâche ne lève jamais.
+ */
+async function sousVerrou(io: VerifIo, cmd: VerifCommande, fn: () => Promise<Etape>): Promise<Etape> {
+  const v = cmd.outil === 'tests' && io.verrouTests ? await io.verrouTests(cmd.argv.join(' ')).catch(() => undefined) : undefined
+  try {
+    const r = await fn()
+    return v?.note ? { ...r, etat: { ...r.etat, note: r.etat.note ? `${r.etat.note} ; ${v.note}` : v.note } } : r
+  } finally {
+    await v?.relacher().catch(() => undefined)
+  }
+}
+
+/**
  * La porte : chaque commande confirmée, dans l'ordre génération, format, lint, typage, tests, qualité. `seulement` : fichiers d'un agent (sa portée,
  * copie partagée) ; sinon `changed`, les fichiers du flow. Rend le résultat et projet.verif mis à jour (durées, instables).
  * Rouge : au moins une erreur nouvelle (ou « nouvelle ? ») ; erreur : aucune nouvelle mais une commande illisible ; sinon vert.
@@ -453,7 +472,10 @@ export async function runGate(
   const durees = new Map<string, Appris>()
   const cov: Cov = { couv: new Map(), langs: new Set(), lus: 0 }
   for (const cmd of ordre) {
-    const r = cmd.format === 'crap' ? await runCrap(io, cmd, portee, input.commit, cov, input.onProgress) : await runCommand(io, cmd, portee, base, verif.instables, filtre, cov, input.onProgress)
+    const r =
+      cmd.format === 'crap'
+        ? await runCrap(io, cmd, portee, input.commit, cov, input.onProgress)
+        : await sousVerrou(io, cmd, () => runCommand(io, cmd, portee, base, verif.instables, filtre, cov, input.onProgress))
     etats.push(r.etat)
     erreurs.push(...r.erreurs)
     appris.push(...r.instables)

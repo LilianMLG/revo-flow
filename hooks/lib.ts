@@ -819,7 +819,7 @@ export function agentBrief(a: FlowAgent, cache: AgentCache | boolean = 'fiches',
   const resume = done > 0 && done < a.tasks.length
   const check =
     verif && a.subagentType !== 'Explore' && !isVerifier(a)
-      ? `\nNe lance pas toi-même le lint, le typage ni les tests du projet : revo-flow les lance une seule fois, quand tous les agents ont fini (la porte). Si elle trouve une erreur nouvelle dans tes fichiers, l'orchestrateur te renverra la corriger.${crap ? SCOUT : ''}`
+      ? `\nNe lance pas toi-même le lint, le typage ni les tests du projet : revo-flow les lance une seule fois, quand tous les agents ont fini (la porte). Seule exception : les fichiers de test que tu écris ou modifies, nommément (flutter test test/x_test.dart) ; une commande de tests plus large (un dossier, toute la suite) est refusée. Si la porte trouve une erreur nouvelle dans tes fichiers, l'orchestrateur te renverra la corriger.${crap ? SCOUT : ''}`
       : ''
   const scope = a.files?.length ? `Ton périmètre : ${a.files.join(', ')} ; un fichier hors de ce périmètre sera signalé dans le rapport.\n` : ''
   return `# Tes tâches (revo-flow) — « ${a.name} »${a.role ? ` : ${a.role}` : ''}

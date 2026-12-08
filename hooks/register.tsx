@@ -129,6 +129,7 @@ import { adopteWorktree, worktreePour } from './flux/worktree-io'
 import { resumedFlow, snapshotKey, snapshotOf, type FlowSnapshot } from './reprise'
 import { livraisonDispo, livrer, type LivraisonCx } from './flux/livraison-io'
 import { GARDE_OUTILS, ajouteGarde, gardeDenial, gardeOption, type GardeCx, type GardeEvent, type GardeMode } from './flux/garde-io'
+import { commandeTests, pauseArgv, pauseAvecRepli, prendreVerrou, refusTests, refusVerrou, verrouChemin, type VerrouIo } from './garde-tests'
 import { JOURNAL_KEY, journalize, planBudget, writePlanFile, writeRapport, type JournalCx } from './flux/journal-io'
 import { agentPapercuts, creePapercutsEtat, papercutTool, papercutsCommand, rearmTrajectoire, startPapercuts, stewardCommand, trackTrajectoire, type PapercutsCx } from './flux/papercuts-io'
 import { offerResume, repriseConsignes, type RepriseCx } from './flux/reprise-io'
@@ -1346,6 +1347,67 @@ function gardeCx($: $): GardeCx {
     toast: text => $.ui.toast(text),
     noter: d => setFlow($, f => ajouteGarde(f, d)),
     worktree: chemin => worktreePour(porteCx($), projectRoot($), chemin),
+  }
+}
+
+// ── Tests moins longs (v3.16) ────────────────────────────────────────────
+
+/**
+ * La durée qu'un appel Bash de tests annonce au verrou : son timeout (10 min au plus), sinon 2 min, ou 10 min en arrière-plan. Le moteur
+ * ne dit pas à un hook quand une commande de fond finit : elle garde le verrou jusqu'à cette durée (plus la marge).
+ */
+const BASH_DEFAUT_MS = 120_000
+const BASH_MAX_MS = 600_000
+const bashDuree = (timeout: unknown, arriere: boolean) =>
+  typeof timeout === 'number' && timeout > 0 ? Math.min(timeout, BASH_MAX_MS) : arriere ? BASH_MAX_MS : BASH_DEFAUT_MS
+
+/** Avant le verrou : le filtre Bash du vérificateur (une commande qu'il ne peut pas lancer n'attend jamais), puis le refus des tests larges. */
+function refusAvantVerrou(flow: Flow | undefined, e: { tool: string; agentId?: string }, command: string, large: ReturnType<typeof commandeTests>): string | undefined {
+  if (e.tool === 'Bash' && e.agentId && verifierAgents.has(e.agentId)) {
+    const confirmees = confirmedCmds()
+    if (!verifierBashAllowed(command, confirmees, gate?.ref.racine)) return refusVerificateur(confirmees)
+  }
+  return refusTests(large, testsCtx(flow, e.agentId))
+}
+
+/** Qui lance des tests, pour le refus des tests larges : un sous-agent implémenteur (ni vérificateur, ni éclaireur, ni Explore), et la porte est-elle active ? */
+function testsCtx(flow: Flow | undefined, agentId: string | undefined): { sousAgent: boolean; porteActive: boolean } {
+  if (!flow || !agentId) return { sousAgent: false, porteActive: false }
+  const a = flow.agents.find(x => x.agentId === agentId)
+  const lecture = verifierAgents.has(agentId) || scouts.has(agentId) || (!!a && (a.subagentType === 'Explore' || isVerifier(a)))
+  return { sousAgent: !lecture, porteActive: !!gate && gate.flowId === flow.id && gate.mode !== 'off' }
+}
+
+/** Le nom du détenteur du verrou des tests : l'orchestrateur, l'agent du plan, un sous-agent hors plan, ou hors flow. */
+const acteurTests = (flow: Flow | undefined, agentId: string | undefined) =>
+  !flow ? 'une session hors flow' : !agentId ? 'l’orchestrateur' : `l’agent « ${flow.agents.find(a => a.agentId === agentId)?.name ?? 'sous-agent'} »`
+
+/**
+ * Les accès du verrou des tests (garde-tests.ts) : le fichier sous ~/.claude/revo-flow/tmp, la pause par un processus qui dort ; si le
+ * processus échoue, $.clock.sleep par tranches qui tiennent dans le budget du hook (reste), puis plus de pause (refus immédiat).
+ */
+async function verrouIo($: $, signal?: AbortSignal, reste?: () => number): Promise<VerrouIo | undefined> {
+  const home = await ioOf($).home()
+  if (!home) return undefined
+  const chemin = verrouChemin(home)
+  const windows = await isWindows($)
+  const etat: { sansProcessus?: boolean } = {}
+  return {
+    lire: () => $.fs.read(chemin).then(t => (typeof t === 'string' ? t : undefined), () => undefined),
+    ecrire: t => $.fs.write(chemin, t),
+    maintenant: () => $.clock.now(),
+    pause: ms =>
+      pauseAvecRepli(ms, {
+        processus: async n => (await $.process.run(pauseArgv(n, windows), { timeoutMs: n + 15_000 })).exitCode === 0,
+        dormir: n => $.clock.sleep(n, signal ? { signal } : undefined),
+        ...(reste ? { reste } : {}),
+        etat,
+      }),
+    chaque: (ms, fn) => {
+      const t = $.clock.every(ms, fn)
+      return () => t.cancel()
+    },
+    arrete: () => signal?.aborted === true,
   }
 }
 
@@ -2636,6 +2698,32 @@ export const register: Register = (on, options) => {
     const deny = await editDenial(porteCx($), e)
     return deny ? { deny } : next(e)
   }).catch(($, e, next) => (isGelActive() ? { deny: GEL_ERROR } : next(e)))
+
+  // Les tests moins longs (v3.16) : pendant un flow dont la porte est active, un sous-agent implémenteur ne lance pas de tests larges
+  // (refus) ; et une seule commande de tests à la fois sur la machine (verrou), pour tous, porte comprise. Ouvert : un plantage laisse passer.
+  on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
+    const input = e as unknown as Record<string, unknown>
+    const tests = commandeTests(text(input.command), e.tool === 'PowerShell' ? 'powershell' : 'bash')
+    if (!tests) return next(e)
+    const lu = await read($, flowA)
+    const flow = lu && lu.phase !== 'done' ? lu : undefined
+    const deny = refusAvantVerrou(flow, e, text(input.command), tests)
+    if (deny) return { deny }
+    const io = await verrouIo($, next.signal, () => next.budget.remainingMs)
+    if (!io) return next(e)
+    const arriere = input.run_in_background === true
+    const projet = baseName((await projectRoot($).catch(() => undefined)) ?? '')
+    const prise = await prendreVerrou(io, { acteur: acteurTests(flow, e.agentId), projet, commande: tests.commande, dureeMs: bashDuree(input.timeout, arriere), sansFin: arriere })
+    if (!prise.ok) return { deny: refusVerrou(prise, await $.clock.now()) }
+    try {
+      return await next(e)
+    } finally {
+      await prise.relacher().catch(avale('tests.verrou'))
+    }
+  }).catch(($, e, next) => {
+    avale('tests.garde')('plantage du hook, appel laissé passer')
+    return next(e)
+  })
 
   // Les garde-fous (v3.10) : pendant un flow, une lecture de secrets, une commande destructive ou une écriture hors du dépôt est signalée
   // (avertir : toast, l'appel passe) ou refusée (refuser). Ouvert : un plantage du contrôle laisse passer l'appel.
