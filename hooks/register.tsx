@@ -78,6 +78,7 @@ import {
   parsePlan,
   planMarkdown,
   planQuestion,
+  refusApercu,
   progress,
   remainingTasks,
   shortPath,
@@ -2521,12 +2522,15 @@ export const register: Register = (on, options) => {
 
   // Le dialogue de validation du plan : le plan en markdown s'affiche en aperçu à côté de « Lancer » et « Annuler ».
   // $.ui.ask passe par l'outil AskUserQuestion, que ce hook voit (seul le hook qui pose la question est sauté).
+  // Une surface qui n'affiche pas les aperçus (l'IDE Orca) refuse la question entière : elle est reposée sans aperçu, sinon
+  // ce refus serait pris pour un Échap et le plan annulé sans que l'utilisateur ait rien vu.
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
     const preview = pendingPreview
     const input = e as unknown as { questions?: { question?: string; header?: string; options?: { label: string }[] }[] }
     const q = input.questions?.length === 1 ? input.questions[0] : undefined
     if (!preview || !q || q.header !== PLUGIN || q.question !== preview.question) return next(e)
-    return next({ ...e, questions: [{ ...q, options: (q.options ?? []).map(o => ({ ...o, preview: preview.markdown })) }] } as typeof e)
+    const avec = await next({ ...e, questions: [{ ...q, options: (q.options ?? []).map(o => ({ ...o, preview: preview.markdown })) }] } as typeof e)
+    return refusApercu(avec) ? next(e) : avec
   }).catch(($, e, next) => next(e))
 
   // Un sous-agent signale une tâche : sa barre avance. « attente » note qui il attend (waitingFor) ; tout autre

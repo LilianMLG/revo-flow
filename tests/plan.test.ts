@@ -17,6 +17,7 @@ import {
   priceKey,
   readyAgents,
   runningTwin,
+  refusApercu,
   waves,
 } from '../hooks/lib'
 import type { PlanInput } from '../hooks/lib'
@@ -357,5 +358,21 @@ describe('coût par modèle', () => {
     proche(costUsd('claude-sonnet-5', million), 2 + 10 + 0.2 + 2.5)
     expect(modelLabel('claude-mythos-5-2')).toBe('Mythos 5.2')
     expect(modelLabel('claude-fable-5-2')).toBe('Fable 5.2')
+  })
+})
+
+describe('refusApercu', () => {
+  const REFUS = "InputValidationError: Only an option's label and description are shown here, not previews."
+  test('le refus ou l’erreur d’une surface sans aperçu', () => {
+    expect(refusApercu({ deny: REFUS })).toBe(true)
+    expect(refusApercu({ result: REFUS, isError: true })).toBe(true)
+    expect(refusApercu({ result: {}, isError: true, text: REFUS })).toBe(true)
+  })
+  test('Échap, une réponse, un autre refus ou rien : pas un refus d’aperçu', () => {
+    expect(refusApercu({ deny: 'dialogue fermé' })).toBe(false)
+    expect(refusApercu({ result: { answers: { q: 'Lancer' }, annotations: { q: { preview: '# Plan' } } } })).toBe(false)
+    expect(refusApercu({ result: 'User rejected', isError: true })).toBe(false)
+    expect(refusApercu(undefined)).toBe(false)
+    expect(refusApercu('preview')).toBe(false)
   })
 })
