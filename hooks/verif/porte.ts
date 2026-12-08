@@ -45,7 +45,8 @@ import {
   type PorteCx,
 } from './porte-base'
 import { criteresKoText, panneQuestion, panneText, pannesOf, reportText, summaryLine, vuePorte } from './report'
-import { purgeOutputs, runBase, runGate } from './runner'
+import { RUN_MAX_MS, purgeOutputs, runBase, runGate, type VerifIo } from './runner'
+import { pauseArgv, pauseAvecRepli, prendreVerrou, verrouChemin, type VerrouIo } from '../garde-tests'
 import { adopteWorktree } from '../flux/worktree-io'
 import { hasGenAnnotation, withShell } from './scope'
 import { verifierWebTask } from './web'
@@ -56,6 +57,63 @@ const MAX_TENTATIVES = 3
 
 /** Les sorties complètes des 20 derniers flows sont gardées (~/.claude/revo-flow/verif/<flow>/). */
 const SORTIES_GARDEES = 20
+
+/** La durée annoncée par la porte au verrou des tests, pour une commande de tests (plusieurs paquets, relances comprises). */
+const PORTE_VERROU_MS = 6 * RUN_MAX_MS
+
+/** Un battement par cx.after réarmé : la porte n'a pas de clock.every. Rend son arrêt. */
+function chaqueApres(cx: PorteCx, ms: number, fn: () => void): () => void {
+  let fini = false
+  let t: { cancel(): void } | undefined
+  const arme = () => {
+    t = cx.after(ms, () => {
+      if (fini) return
+      fn()
+      arme()
+    })
+  }
+  arme()
+  return () => {
+    fini = true
+    t?.cancel()
+  }
+}
+
+/**
+ * Les accès de l'exécuteur, plus le verrou machine des tests (v3.16, garde-tests.ts) : la porte et un agent ne lancent jamais leurs tests
+ * en même temps. Au-delà de l'attente maximale, la porte lance quand même, avec une note. Sans dossier personnel : pas de verrou.
+ */
+async function ioPorte(cx: PorteCx, g: Gate): Promise<VerifIo> {
+  const io = await verifIoOf(cx, g)
+  const home = await cx.home()
+  if (!home) return io
+  const chemin = verrouChemin(home)
+  const etat: { sansProcessus?: boolean } = {}
+  const vio: VerrouIo = {
+    lire: () => cx.fs.read(chemin).catch(() => undefined),
+    ecrire: t => cx.fs.write(chemin, t),
+    maintenant: () => cx.now(),
+    // La porte tourne hors d'un hook : sans processus, elle dort par cx.after, sans plafond de budget.
+    pause: ms =>
+      pauseAvecRepli(ms, {
+        processus: async n => (await cx.run(pauseArgv(n, io.os === 'windows'), { timeoutMs: n + 15_000 })).exitCode === 0,
+        dormir: n => new Promise<void>(fin => void cx.after(n, fin)),
+        reste: () => Infinity,
+        etat,
+      }),
+    chaque: (ms, fn) => chaqueApres(cx, ms, fn),
+  }
+  const projet = normalizePath(g.ref.racine).split('/').pop()
+  return {
+    ...io,
+    verrouTests: async commande => {
+      const p = await prendreVerrou(vio, { acteur: 'la porte revo-flow', ...(projet ? { projet } : {}), commande, dureeMs: PORTE_VERROU_MS })
+      if (p.ok) return { relacher: p.relacher }
+      const qui = p.detenteur ? `${p.detenteur.acteur}, « ${p.detenteur.commande} »` : 'détenteur illisible'
+      return { relacher: async () => undefined, note: `verrou des tests non obtenu (${qui}) : lancée quand même` }
+    },
+  }
+}
 
 /** Les choix de la question des commandes (§4). */
 const CONFIRM = ['Utiliser', 'Ajuster', 'Pas de vérification']
@@ -547,7 +605,7 @@ async function runGlobalGate(cx: PorteCx, g: Gate): Promise<VerifResultat | unde
     const graph = cx.graphe(g.ref.cle)
     const testsOf = testsOfGraph(graph)
     const annotes = await annotesOf(cx, g, scope)
-    const r = await runGate(await verifIoOf(cx, g), pv, {
+    const r = await runGate(await ioPorte(cx, g), pv, {
       changed: scope,
       files: Object.keys(graph?.fichiers ?? {}),
       ...(testsOf ? { testsOf } : {}),
@@ -1207,7 +1265,7 @@ async function lancerTool(cx: PorteCx, g: Gate, who: string, e: Record<string, u
   const r = await cx.serial(async () => {
     await setView(cx, g, { etat: 'en_cours', commandes: [] })
     try {
-      return await runGate(await verifIoOf(cx, g), pv, {
+      return await runGate(await ioPorte(cx, g), pv, {
         changed: files,
         files: Object.keys(graph?.fichiers ?? {}),
         ...(testsOf ? { testsOf } : {}),
