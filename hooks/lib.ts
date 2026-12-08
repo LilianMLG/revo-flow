@@ -702,6 +702,18 @@ export function flowRecap(flow: Flow, cache?: string | false, withVerif = true):
 }
 
 /**
+ * L'appel AskUserQuestion a-t-il été refusé parce que la surface n'affiche pas les aperçus (« Only an option's label and description
+ * are shown here, not previews », dans l'IDE Orca) ? Le dialogue n'a pas été montré : il faut le reposer sans aperçu. Un refus ou
+ * une erreur qui ne parle pas d'aperçu (Échap, -p) reste ce qu'il est.
+ */
+export function refusApercu(r: unknown): boolean {
+  if (!r || typeof r !== 'object') return false
+  const o = r as { deny?: unknown; isError?: unknown; result?: unknown; text?: unknown }
+  const texte = typeof o.deny === 'string' ? o.deny : o.isError ? `${JSON.stringify(o.result ?? '')} ${String(o.text ?? '')}` : ''
+  return /\bpreviews?\b/i.test(texte)
+}
+
+/**
  * Le texte du dialogue de validation du plan : chaque agent, son modèle, son effort, son nombre de tâches et son type s'il n'est
  * pas general-purpose (un agent installé, Explore) ; puis les critères
  * d'acceptation, le coût estimé du testeur et du vérificateur s'il y en a, et la ligne du budget (v3.6) quand elle est donnée.

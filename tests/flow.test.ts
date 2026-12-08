@@ -159,13 +159,17 @@ function world(on: On, os: Os = WINDOWS, store: Record<string, unknown> = {}) {
   const stopped: string[] = []
   const toasts: string[] = []
   const aborted: string[] = []
-  const ctl: { answer: string | undefined; pending: ((a: string) => void) | undefined } = { answer: 'Lancer', pending: undefined }
+  // sansApercu : la surface refuse une question avec aperçus (l'IDE Orca), par un refus ou par une erreur de validation.
+  const ctl: { answer: string | undefined; pending: ((a: string) => void) | undefined; sansApercu?: 'refus' | 'erreur' } = { answer: 'Lancer', pending: undefined }
   // Les surfaces de la session : vide = claude -p (personne à qui demander).
   const surfaces: string[] = ['terminal']
   on('session.surfaces', () => ({ value: [...surfaces] }) as never)
   on('tool.call', (_$, e) => {
     if (e.tool === 'AskUserQuestion') {
       asked.push(JSON.stringify(e))
+      if (ctl.sansApercu && /"preview"/.test(JSON.stringify(e))) {
+        return (ctl.sansApercu === 'refus' ? { deny: REFUS_APERCU } : { result: REFUS_APERCU, isError: true }) as never
+      }
       // DISMISS : l'utilisateur ferme le dialogue (Échap) ; sans surface, c'est un -p qui ne peut pas demander.
       if (ctl.answer === DISMISS) return { deny: 'dialogue fermé' } as never
       const questions = (e as unknown as { questions: { question: string }[] }).questions
@@ -274,6 +278,10 @@ function world(on: On, os: Os = WINDOWS, store: Record<string, unknown> = {}) {
 
 const H0 = 'a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0'
 const COMMIT = 'c0ffee0000000000000000000000000000000000'
+
+/** Le refus d'une surface qui n'affiche pas les aperçus d'AskUserQuestion (l'IDE Orca), tel que Claude Code l'écrit. */
+const REFUS_APERCU =
+  "InputValidationError: Only an option's label and description are shown here, not previews. Write what the user needs to compare in your reply or in the descriptions, then ask again with those two fields alone."
 
 /** La réponse « dialogue fermé » : ui.ask rejette. */
 const DISMISS = '\u0000fermé'
@@ -497,6 +505,30 @@ test('dialogue de validation : le plan en markdown est en aperçu sur « Lancer 
     expect(o.preview).toMatch(/## 2\. API promo/)
     expect(o.preview).toMatch(/2\. Ajouter le champ `codage`/)
   }
+})
+
+for (const forme of ['refus', 'erreur'] as const) {
+  test(`surface sans aperçu (Orca, ${forme}) : la question est reposée sans aperçu, « Lancer » lance le plan`, async ($, on) => {
+    const w = world(on)
+    w.ctl.sansApercu = forme
+    await launch($, w)
+    const r = await $.tool.call({ tool: 'mcp__revo-flow__plan', ...PLAN } as never)
+    expect(JSON.stringify(r)).toMatch(/plan « Code promo panier » enregistré/)
+    expect(w.asked.length).toBe(2)
+    expect(w.asked[0]!).toMatch(/"preview"/)
+    expect(w.asked[1]!).not.toMatch(/"preview"/)
+    expect((await spawn($, 'Front panier')).model).toBe('claude-sonnet-5-5')
+  })
+}
+
+test('surface sans aperçu : « Annuler » sur la question reposée annule toujours le plan', async ($, on) => {
+  const w = world(on)
+  w.ctl.sansApercu = 'refus'
+  w.ctl.answer = 'Annuler'
+  await launch($, w)
+  const r = await $.tool.call({ tool: 'mcp__revo-flow__plan', ...PLAN } as never)
+  expect(JSON.stringify(r)).toMatch(/plan annulé par l’utilisateur/)
+  expect(w.asked.length).toBe(2)
 })
 
 test('une autre question de revo-flow (stop) n’a pas d’aperçu', async ($, on) => {
