@@ -470,6 +470,214 @@ describe('verifierBashAllowed : lecteurs (v3.14)', () => {
   })
 })
 
+// ── Bash du vérificateur : le worktree du flow (v3.16.1) ─────────────────
+
+describe('verifierBashAllowed : cd vers le worktree du flow (v3.16.1)', () => {
+  const cmds = [
+    { argv: ['flutter', 'test', '--machine', '{fichiers}'], outil: 'tests' },
+    { argv: ['flutter', 'analyze', '--no-fatal-infos'], outil: 'lint' },
+    { argv: ['sh', '-c', 'npm run lint && npm test'], outil: 'lint' },
+  ]
+  const racine = '/Users/moi/Dev APP/router_app'
+  const wt = '/Users/moi/Dev APP/router_app-1065'
+  const ok = (c: string) => verifierBashAllowed(c, cmds, racine, wt)
+  const sans = (c: string) => verifierBashAllowed(c, cmds, racine)
+
+  test('cd vers le worktree, puis une commande permise depuis lui : permis (absolu, relatif, guillemets, barre finale)', () => {
+    for (const c of [
+      `cd "${wt}" && flutter test test/a_test.dart`,
+      `cd "${wt}" && flutter analyze`,
+      `cd "${wt}" && flutter test --machine --name "C1 : arrondit" test/a_test.dart`,
+      `cd "${wt}/" && flutter test "${wt}/test/a_test.dart"`,
+      `cd '${wt}' && git diff --stat`,
+      `cd "${wt}" && cat lib/a.dart`,
+      `cd "${wt}" && sh -c npm run lint && npm test`,
+      'cd ../router_app-1065 && flutter test test/a_test.dart',
+      'cd "./../router_app-1065" && flutter analyze',
+      `cd  "${wt}"   &&   flutter analyze`,
+    ])
+      expect([c, ok(c)]).toEqual([c, true])
+  })
+
+  test('cd vers la racine : permis, avec ou sans worktree', () => {
+    expect(ok(`cd "${racine}" && flutter analyze`)).toBe(true)
+    expect(sans(`cd "${racine}" && flutter analyze`)).toBe(true)
+  })
+
+  test('cd ailleurs, second enchaînement, commande non permise, autre forme : refusés', () => {
+    for (const c of [
+      'cd /tmp && flutter test test/a_test.dart',
+      `cd "${wt}-autre" && flutter analyze`,
+      `cd "${wt}/lib" && flutter analyze`,
+      'cd ../router_app-1066 && flutter analyze',
+      'cd ~/router_app-1065 && flutter analyze',
+      `cd "${wt}" && flutter test test/a_test.dart && rm -rf lib`,
+      `cd "${wt}" && flutter test test/a_test.dart; rm -rf lib`,
+      `cd "${wt}" && cd "${wt}" && flutter analyze`,
+      `cd "${wt}" && flutter test --update-goldens test/a_test.dart`,
+      `cd "${wt}" && flutter test "${racine}/test/a_test.dart"`,
+      `cd "${wt}" && rm -rf lib`,
+      `cd "${wt}" && flutter pub get`,
+      `cd "${wt}" && git checkout -- lib`,
+      `cd "${wt}" && cat a.dart | sh`,
+      `cd "${wt}" && cat a.dart > b.dart`,
+      `cd "${wt}" && cat $(echo a.dart)`,
+      `cd "${wt}" &&`,
+      `cd "${wt}"`,
+      `cd "${wt}" ; flutter analyze`,
+      `cd "${wt}" || flutter analyze`,
+      `cd -P "${wt}" && flutter analyze`,
+      `cd "${wt}" "x" && flutter analyze`,
+      `cd "${wt} && flutter analyze`,
+      `pushd "${wt}" && flutter analyze`,
+      `FOO=1 cd "${wt}" && flutter analyze`,
+      `cd $(echo ${wt}) && flutter analyze`,
+    ])
+      expect([c, ok(c)]).toEqual([c, false])
+  })
+
+  test('sans worktree adopté : cd vers un worktree voisin refusé, le reste comme avant', () => {
+    expect(sans(`cd "${wt}" && flutter analyze`)).toBe(false)
+    expect(sans('cd ../router_app-1065 && flutter analyze')).toBe(false)
+    expect(sans('flutter analyze')).toBe(true)
+    expect(sans('git diff')).toBe(true)
+  })
+
+  test('sans racine : cd relatif refusé, cd absolu vers le worktree permis ; entrées illisibles refusées', () => {
+    expect(verifierBashAllowed('cd ../router_app-1065 && flutter analyze', cmds, undefined, wt)).toBe(false)
+    expect(verifierBashAllowed(`cd "${wt}" && flutter analyze`, cmds, undefined, wt)).toBe(true)
+    expect(verifierBashAllowed(`cd "${wt}" && flutter analyze`, cmds, racine, '')).toBe(false)
+    expect(verifierBashAllowed(`cd "${wt}" && flutter analyze`, null as never, racine, wt)).toBe(false)
+    expect(verifierBashAllowed(`cd "${wt}" && git diff`, null as never, racine, wt)).toBe(true)
+  })
+
+  test('Windows : casse et barres obliques inverses ignorées', () => {
+    const r = 'C:\\Users\\Moi\\router_app'
+    const w = 'C:/Users/moi/router_app-1065'
+    expect(verifierBashAllowed('cd "C:\\Users\\moi\\Router_App-1065" && flutter analyze', cmds, r, w)).toBe(true)
+    expect(verifierBashAllowed('cd ..\\router_app-1065 && flutter test test\\a_test.dart', cmds, r, w)).toBe(true)
+    expect(verifierBashAllowed('cd "C:\\Users\\moi\\autre" && flutter analyze', cmds, r, w)).toBe(false)
+  })
+})
+
+// ── Bash du vérificateur : Deno par Docker (v3.16.2) ─────────────────────
+
+describe('verifierBashAllowed : Deno par Docker (v3.16.2)', () => {
+  const racine = '/Users/moi/Dev APP/router_app'
+  const ok = (c: string) => verifierBashAllowed(c, [], racine)
+  const RUN = 'docker run --rm -v "$PWD:/repo:ro" -w /repo denoland/deno:2.9.6'
+  const SHA = 'a'.repeat(64)
+
+  test('image denoland/deno, --rm, montage du dépôt en lecture seule, test, check, lint, fmt --check : permis sans commande confirmée', () => {
+    for (const c of [
+      `${RUN} test --allow-import --frozen supabase/functions/ tools/`,
+      `${RUN} deno check --allow-import --frozen supabase/functions/ tools/`,
+      `${RUN} check supabase/functions`,
+      `${RUN} deno lint supabase/functions`,
+      `${RUN} deno fmt --check supabase/functions`,
+      `${RUN} test /repo/supabase/functions/_shared/geo_test.ts --filter "C1 : arrondit"`,
+      `${RUN} test --allow-env --allow-net=api.example.com --config=supabase/functions/deno.json supabase/functions`,
+      'docker run --rm -v "${PWD}:/app:ro" -w /app denoland/deno:latest test supabase/functions/calc-route/',
+      `docker run --rm -v "${racine}:/repo:ro" -w /repo denoland/deno test supabase/functions`,
+      `docker run --rm -v "${racine}/supabase:/s:ro" -w /s denoland/deno test functions`,
+      'docker run --rm -it --init -v "$PWD/supabase:/s:ro,z" -w /s -e DENO_NO_UPDATE_CHECK=1 -e CI --env-file supabase/.env.test --network none --platform linux/amd64 --pull missing denoland/deno:2.9.6 deno lint functions',
+      'docker run --rm --entrypoint deno -v "$PWD:/repo:ro" -w /repo denoland/deno:2.9.6 fmt --check supabase/functions',
+      'docker run --rm --volume=$PWD:/repo:ro --workdir=/repo --entrypoint=deno docker.io/denoland/deno:2.9.6 check supabase/functions',
+      `docker run --rm -v "$PWD:/repo:ro" -w /repo denoland/deno@sha256:${SHA} test supabase/functions`,
+      `docker run --rm -v .:/repo:ro -w /repo denoland/deno:2.9.6 test supabase/functions`,
+    ])
+      expect([c, ok(c)]).toEqual([c, true])
+  })
+
+  test('sans --rm, montage qui peut écrire ou hors du dépôt : refusés (la forme de la CI, sans :ro, comprise)', () => {
+    for (const c of [
+      'docker run -v "$PWD:/repo:ro" -w /repo denoland/deno:2.9.6 test supabase/functions/',
+      'docker run --rm -v "$PWD:/repo" -w /repo denoland/deno:2.9.6 test supabase/functions/',
+      'docker run --rm -v "$PWD:/repo:rw" -w /repo denoland/deno:2.9.6 test supabase/functions/',
+      'docker run --rm -v "$PWD:/repo:ro,rw" -w /repo denoland/deno:2.9.6 test supabase/functions/',
+      'docker run --rm -v "$PWD:/repo:ro" -v "$PWD/tmp:/t" -w /repo denoland/deno:2.9.6 test supabase/functions/',
+      'docker run --rm -v /:/host:ro -w /host denoland/deno:2.9.6 test x',
+      'docker run --rm -v "$HOME:/h:ro" -w /h denoland/deno:2.9.6 test x',
+      'docker run --rm -v ~/.ssh:/s:ro denoland/deno:2.9.6 test x',
+      'docker run --rm -v ../autre:/x:ro -w /x denoland/deno:2.9.6 test x',
+      'docker run --rm -v "$PWD/../autre:/x:ro" -w /x denoland/deno:2.9.6 test x',
+      'docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro denoland/deno:2.9.6 test x',
+      'docker run --rm -v "$PWD:/repo/../etc:ro" denoland/deno:2.9.6 test x',
+      'docker run --rm -v "$PWD" denoland/deno:2.9.6 test x',
+      'docker run --rm -v',
+    ])
+      expect([c, ok(c)]).toEqual([c, false])
+  })
+
+  test('autre image, option docker hors liste, sous-commande ou option deno qui écrit : refusés', () => {
+    for (const c of [
+      'docker run --rm -v "$PWD:/repo:ro" -w /repo node:20 npm test',
+      'docker run --rm -v "$PWD:/repo:ro" -w /repo denoland/deno-evil:1 test x',
+      'docker run --rm -v "$PWD:/repo:ro" -w /repo evil/denoland/deno:1 test x',
+      'docker run --rm --privileged -v "$PWD:/repo:ro" denoland/deno:2.9.6 test x',
+      'docker run --rm --mount type=bind,src=.,dst=/repo denoland/deno:2.9.6 test x',
+      'docker run --rm -p 8000:8000 -v "$PWD:/repo:ro" denoland/deno:2.9.6 test x',
+      'docker run --rm -d -v "$PWD:/repo:ro" denoland/deno:2.9.6 test x',
+      'docker run --rm --name x -v "$PWD:/repo:ro" denoland/deno:2.9.6 test x',
+      'docker run --rm -u root -v "$PWD:/repo:ro" denoland/deno:2.9.6 test x',
+      'docker run --rm --network host -v "$PWD:/repo:ro" denoland/deno:2.9.6 test x',
+      'docker run --rm --entrypoint sh -v "$PWD:/repo:ro" denoland/deno:2.9.6 -c "rm -rf /repo"',
+      'docker run --rm --cap-add SYS_ADMIN -v "$PWD:/repo:ro" denoland/deno:2.9.6 test x',
+      'docker run --rm --volumes-from autre denoland/deno:2.9.6 test x',
+      'docker run --rm -e 1X=2 -v "$PWD:/repo:ro" denoland/deno:2.9.6 test x',
+      'docker run --rm -v "$PWD:/repo:ro" -w ../x denoland/deno:2.9.6 test x',
+      'docker run --rm --env-file /etc/secrets -v "$PWD:/repo:ro" denoland/deno:2.9.6 test x',
+      `${RUN} run supabase/functions/x.ts`,
+      `${RUN} task test`,
+      `${RUN} deno eval "Deno.removeSync('/repo')"`,
+      `${RUN} cache supabase/functions`,
+      `${RUN} fmt supabase/functions`,
+      `${RUN} deno lint --fix supabase/functions`,
+      `${RUN} test -A supabase/functions`,
+      `${RUN} test --allow-all supabase/functions`,
+      `${RUN} test --allow-write supabase/functions`,
+      `${RUN} test --allow-run supabase/functions`,
+      `${RUN} test --coverage=cov supabase/functions`,
+      `${RUN} test --watch supabase/functions`,
+      `${RUN} test --allow-read=/etc supabase/functions`,
+      `${RUN} test ../x_test.ts`,
+      `${RUN} test /etc/passwd`,
+      `${RUN} sh -c "deno test"`,
+      `${RUN}`,
+      `${RUN} test supabase/functions | sh`,
+      `${RUN} test supabase/functions > out.txt`,
+      `${RUN} test supabase/functions; rm -rf .`,
+      'docker run --rm -v "$(pwd):/repo:ro" -w /repo denoland/deno:2.9.6 test x',
+      'docker exec db deno test x',
+      'docker compose run --rm deno test x',
+      'docker build .',
+      'docker',
+    ])
+      expect([c, ok(c)]).toEqual([c, false])
+  })
+
+  test('derrière cd vers le worktree du flow (v3.16.1) : $PWD est le worktree', () => {
+    const wt = '/Users/moi/Dev APP/router_app-1144'
+    expect(verifierBashAllowed(`cd "${wt}" && ${RUN} test --allow-import --frozen supabase/functions/`, [], racine, wt)).toBe(true)
+    expect(verifierBashAllowed(`cd "${wt}" && docker run --rm -v "${wt}:/repo:ro" -w /repo denoland/deno:2.9.6 deno check supabase/functions`, [], racine, wt)).toBe(true)
+    // Le montage de la racine depuis le worktree n'est plus « le dépôt » : refusé.
+    expect(verifierBashAllowed(`cd "${wt}" && docker run --rm -v "${racine}:/repo:ro" -w /repo denoland/deno:2.9.6 test x`, [], racine, wt)).toBe(false)
+  })
+
+  test('Windows : chemin de la racine en antislashs et casse différente', () => {
+    expect(verifierBashAllowed('docker run --rm -v "C:\\Users\\Moi\\router_app:/repo:ro" -w /repo denoland/deno:2.9.6 test supabase/functions', [], 'C:\\Users\\moi\\Router_App')).toBe(true)
+    expect(verifierBashAllowed('docker run --rm -v "C:\\Users\\moi\\autre:/repo:ro" -w /repo denoland/deno:2.9.6 test x', [], 'C:\\Users\\moi\\Router_App')).toBe(false)
+  })
+
+  test('le refus et le prompt donnent la forme Docker de Deno, avec :ro et --rm', () => {
+    const lectures = refusVerificateur([]).split('\n').find(l => l.startsWith('Lectures'))!
+    expect(lectures).toContain('Deno par Docker : docker run --rm -v "$PWD:/repo:ro" -w /repo denoland/deno:<version> deno test|check|lint|fmt --check … (montage :ro et --rm obligatoires).')
+    expect(VERIFIER_PROMPT).toContain('docker run --rm -v "$PWD:/repo:ro" -w /repo denoland/deno:<version> deno test|check|lint|fmt --check …, montage en lecture seule (:ro) et --rm obligatoires, deno écrit après l’image (sinon check échoue)')
+    // La forme du prompt et du refus passe le filtre, version remplie.
+    expect(ok('docker run --rm -v "$PWD:/repo:ro" -w /repo denoland/deno:2.9.6 deno test supabase/functions')).toBe(true)
+  })
+})
+
 describe('refusVerificateur (v3.14)', () => {
   test('liste les commandes confirmées, explique {fichiers} et la variante ciblée, rappelle les lectures', () => {
     const t = refusVerificateur([
@@ -488,6 +696,16 @@ describe('refusVerificateur (v3.14)', () => {
     expect(refusVerificateur([])).toMatch(/Aucune commande confirmée pour ce flow : seules les lectures passent\./)
     expect(refusVerificateur(null as never)).toMatch(/Aucune commande confirmée/)
     expect(refusVerificateur([[], { argv: 'x' } as never, ['npx', 'tsc', '--noEmit']])).toContain('- npx tsc --noEmit')
+  })
+
+  test('avec un worktree du flow (v3.16.1) : la forme cd … && est rappelée ; sans, rien', () => {
+    const wt = '/Users/moi/Dev APP/router_app-1065'
+    const t = refusVerificateur([['flutter', 'analyze']], wt)
+    expect(t.split('\n').at(-1)).toBe(
+      `Le flow est dans le worktree ${wt} : lance-y les commandes avec cd "${wt}" && <commande>, seul enchaînement permis (un seul cd, vers ce dossier exactement).`,
+    )
+    expect(refusVerificateur([['flutter', 'analyze']])).not.toContain('worktree')
+    expect(refusVerificateur([['flutter', 'analyze']], '')).not.toContain('worktree')
   })
 })
 
@@ -621,6 +839,32 @@ describe('VERIFIER_PROMPT et verifierTask', () => {
     expect(nue).toContain('Aucune commande confirmée')
     expect(nue).toContain('(aucun fichier modifié)')
     expect(nue).not.toContain('Triches')
+    expect(t).toContain('depuis la racine du projet')
+    expect(t).not.toContain('worktree')
+  })
+
+  test('worktree du flow (v3.16.1) : la tâche donne le dossier, la commande cd … && à lancer, et git -C', () => {
+    const wt = '/Users/moi/Dev APP/router_app-1065'
+    const cmds: VerifCommande[] = [
+      { id: 'lint', outil: 'lint', argv: ['flutter', 'analyze', '--no-fatal-infos'], portee: 'projet', format: 'dart-machine', source: 'ci' },
+      { id: 'tests', outil: 'tests', argv: ['flutter', 'test', '--machine', '{fichiers}'], portee: 'lies', format: 'flutter-json', source: 'ci' },
+    ]
+    const t = verifierTask(CRITERES, ' lib/a.dart | 2 +-', cmds, [], undefined, undefined, wt)
+    expect(t).toContain(`Le flow a écrit dans le worktree ${wt}, pas dans la racine de ta session.`)
+    expect(t).toContain(`\ncd "${wt}" && flutter analyze --no-fatal-infos\n`)
+    expect(t).toContain(`git -C "${wt}" diff`)
+    expect(t).toContain('Commandes confirmées, à lancer telles quelles depuis le worktree du flow (cd ci-dessus)')
+    expect(t).not.toContain('depuis la racine du projet')
+    // L'exemple de la première commande perd {fichiers} ; sans commande, git diff --stat.
+    expect(verifierTask(CRITERES, '', [cmds[1]!], [], undefined, undefined, wt)).toContain(`cd "${wt}" && flutter test --machine\n`)
+    expect(verifierTask(CRITERES, '', [], [], undefined, undefined, wt)).toContain(`cd "${wt}" && git diff --stat`)
+    // Les commandes de la tâche passent le filtre sous la forme donnée.
+    expect(verifierBashAllowed(`cd "${wt}" && flutter analyze --no-fatal-infos`, cmds, '/Users/moi/Dev APP/router_app', wt)).toBe(true)
+    expect(verifierTask(CRITERES, '', [], [], undefined, undefined, '  ')).not.toContain('worktree')
+  })
+
+  test('le prompt nomme la seule exception aux enchaînements : cd vers le worktree donné par la tâche', () => {
+    expect(VERIFIER_PROMPT).toContain('Seule exception : quand ta tâche donne le worktree du flow, cd "<ce worktree>" && <commande permise>.')
   })
 
   test('preuve web : section du prompt, exemple 4, règle 3 ouverte, "web" accepté dans le bloc json', () => {

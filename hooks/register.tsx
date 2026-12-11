@@ -1365,7 +1365,7 @@ const bashDuree = (timeout: unknown, arriere: boolean) =>
 function refusAvantVerrou(flow: Flow | undefined, e: { tool: string; agentId?: string }, command: string, large: ReturnType<typeof commandeTests>): string | undefined {
   if (e.tool === 'Bash' && e.agentId && verifierAgents.has(e.agentId)) {
     const confirmees = confirmedCmds()
-    if (!verifierBashAllowed(command, confirmees, gate?.ref.racine)) return refusVerificateur(confirmees)
+    if (!verifierBashAllowed(command, confirmees, gate?.ref.racine, gate?.worktree)) return refusVerificateur(confirmees, gate?.worktree)
   }
   return refusTests(large, testsCtx(flow, e.agentId))
 }
@@ -2790,7 +2790,7 @@ export const register: Register = (on, options) => {
     if (tool === 'Bash' && isVerifierCall) {
       const command = text((e as unknown as { command?: unknown }).command)
       const confirmees = confirmedCmds()
-      if (!verifierBashAllowed(command, confirmees, gate?.ref.racine)) return { deny: refusVerificateur(confirmees) }
+      if (!verifierBashAllowed(command, confirmees, gate?.ref.racine, gate?.worktree)) return { deny: refusVerificateur(confirmees, gate?.worktree) }
     }
     // Une capture d'écran du vérificateur pendant la preuve web est rangée avec les sorties du flow (au mieux, jamais bloquant).
     const kept = async <R extends { deny?: unknown; isError?: boolean }>(ran: R): Promise<R> => {
