@@ -560,6 +560,124 @@ describe('verifierBashAllowed : cd vers le worktree du flow (v3.16.1)', () => {
   })
 })
 
+// ── Bash du vérificateur : Deno par Docker (v3.16.2) ─────────────────────
+
+describe('verifierBashAllowed : Deno par Docker (v3.16.2)', () => {
+  const racine = '/Users/moi/Dev APP/router_app'
+  const ok = (c: string) => verifierBashAllowed(c, [], racine)
+  const RUN = 'docker run --rm -v "$PWD:/repo:ro" -w /repo denoland/deno:2.9.6'
+  const SHA = 'a'.repeat(64)
+
+  test('image denoland/deno, --rm, montage du dépôt en lecture seule, test, check, lint, fmt --check : permis sans commande confirmée', () => {
+    for (const c of [
+      `${RUN} test --allow-import --frozen supabase/functions/ tools/`,
+      `${RUN} deno check --allow-import --frozen supabase/functions/ tools/`,
+      `${RUN} check supabase/functions`,
+      `${RUN} deno lint supabase/functions`,
+      `${RUN} deno fmt --check supabase/functions`,
+      `${RUN} test /repo/supabase/functions/_shared/geo_test.ts --filter "C1 : arrondit"`,
+      `${RUN} test --allow-env --allow-net=api.example.com --config=supabase/functions/deno.json supabase/functions`,
+      'docker run --rm -v "${PWD}:/app:ro" -w /app denoland/deno:latest test supabase/functions/calc-route/',
+      `docker run --rm -v "${racine}:/repo:ro" -w /repo denoland/deno test supabase/functions`,
+      `docker run --rm -v "${racine}/supabase:/s:ro" -w /s denoland/deno test functions`,
+      'docker run --rm -it --init -v "$PWD/supabase:/s:ro,z" -w /s -e DENO_NO_UPDATE_CHECK=1 -e CI --env-file supabase/.env.test --network none --platform linux/amd64 --pull missing denoland/deno:2.9.6 deno lint functions',
+      'docker run --rm --entrypoint deno -v "$PWD:/repo:ro" -w /repo denoland/deno:2.9.6 fmt --check supabase/functions',
+      'docker run --rm --volume=$PWD:/repo:ro --workdir=/repo --entrypoint=deno docker.io/denoland/deno:2.9.6 check supabase/functions',
+      `docker run --rm -v "$PWD:/repo:ro" -w /repo denoland/deno@sha256:${SHA} test supabase/functions`,
+      `docker run --rm -v .:/repo:ro -w /repo denoland/deno:2.9.6 test supabase/functions`,
+    ])
+      expect([c, ok(c)]).toEqual([c, true])
+  })
+
+  test('sans --rm, montage qui peut écrire ou hors du dépôt : refusés (la forme de la CI, sans :ro, comprise)', () => {
+    for (const c of [
+      'docker run -v "$PWD:/repo:ro" -w /repo denoland/deno:2.9.6 test supabase/functions/',
+      'docker run --rm -v "$PWD:/repo" -w /repo denoland/deno:2.9.6 test supabase/functions/',
+      'docker run --rm -v "$PWD:/repo:rw" -w /repo denoland/deno:2.9.6 test supabase/functions/',
+      'docker run --rm -v "$PWD:/repo:ro,rw" -w /repo denoland/deno:2.9.6 test supabase/functions/',
+      'docker run --rm -v "$PWD:/repo:ro" -v "$PWD/tmp:/t" -w /repo denoland/deno:2.9.6 test supabase/functions/',
+      'docker run --rm -v /:/host:ro -w /host denoland/deno:2.9.6 test x',
+      'docker run --rm -v "$HOME:/h:ro" -w /h denoland/deno:2.9.6 test x',
+      'docker run --rm -v ~/.ssh:/s:ro denoland/deno:2.9.6 test x',
+      'docker run --rm -v ../autre:/x:ro -w /x denoland/deno:2.9.6 test x',
+      'docker run --rm -v "$PWD/../autre:/x:ro" -w /x denoland/deno:2.9.6 test x',
+      'docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro denoland/deno:2.9.6 test x',
+      'docker run --rm -v "$PWD:/repo/../etc:ro" denoland/deno:2.9.6 test x',
+      'docker run --rm -v "$PWD" denoland/deno:2.9.6 test x',
+      'docker run --rm -v',
+    ])
+      expect([c, ok(c)]).toEqual([c, false])
+  })
+
+  test('autre image, option docker hors liste, sous-commande ou option deno qui écrit : refusés', () => {
+    for (const c of [
+      'docker run --rm -v "$PWD:/repo:ro" -w /repo node:20 npm test',
+      'docker run --rm -v "$PWD:/repo:ro" -w /repo denoland/deno-evil:1 test x',
+      'docker run --rm -v "$PWD:/repo:ro" -w /repo evil/denoland/deno:1 test x',
+      'docker run --rm --privileged -v "$PWD:/repo:ro" denoland/deno:2.9.6 test x',
+      'docker run --rm --mount type=bind,src=.,dst=/repo denoland/deno:2.9.6 test x',
+      'docker run --rm -p 8000:8000 -v "$PWD:/repo:ro" denoland/deno:2.9.6 test x',
+      'docker run --rm -d -v "$PWD:/repo:ro" denoland/deno:2.9.6 test x',
+      'docker run --rm --name x -v "$PWD:/repo:ro" denoland/deno:2.9.6 test x',
+      'docker run --rm -u root -v "$PWD:/repo:ro" denoland/deno:2.9.6 test x',
+      'docker run --rm --network host -v "$PWD:/repo:ro" denoland/deno:2.9.6 test x',
+      'docker run --rm --entrypoint sh -v "$PWD:/repo:ro" denoland/deno:2.9.6 -c "rm -rf /repo"',
+      'docker run --rm --cap-add SYS_ADMIN -v "$PWD:/repo:ro" denoland/deno:2.9.6 test x',
+      'docker run --rm --volumes-from autre denoland/deno:2.9.6 test x',
+      'docker run --rm -e 1X=2 -v "$PWD:/repo:ro" denoland/deno:2.9.6 test x',
+      'docker run --rm -v "$PWD:/repo:ro" -w ../x denoland/deno:2.9.6 test x',
+      'docker run --rm --env-file /etc/secrets -v "$PWD:/repo:ro" denoland/deno:2.9.6 test x',
+      `${RUN} run supabase/functions/x.ts`,
+      `${RUN} task test`,
+      `${RUN} deno eval "Deno.removeSync('/repo')"`,
+      `${RUN} cache supabase/functions`,
+      `${RUN} fmt supabase/functions`,
+      `${RUN} deno lint --fix supabase/functions`,
+      `${RUN} test -A supabase/functions`,
+      `${RUN} test --allow-all supabase/functions`,
+      `${RUN} test --allow-write supabase/functions`,
+      `${RUN} test --allow-run supabase/functions`,
+      `${RUN} test --coverage=cov supabase/functions`,
+      `${RUN} test --watch supabase/functions`,
+      `${RUN} test --allow-read=/etc supabase/functions`,
+      `${RUN} test ../x_test.ts`,
+      `${RUN} test /etc/passwd`,
+      `${RUN} sh -c "deno test"`,
+      `${RUN}`,
+      `${RUN} test supabase/functions | sh`,
+      `${RUN} test supabase/functions > out.txt`,
+      `${RUN} test supabase/functions; rm -rf .`,
+      'docker run --rm -v "$(pwd):/repo:ro" -w /repo denoland/deno:2.9.6 test x',
+      'docker exec db deno test x',
+      'docker compose run --rm deno test x',
+      'docker build .',
+      'docker',
+    ])
+      expect([c, ok(c)]).toEqual([c, false])
+  })
+
+  test('derrière cd vers le worktree du flow (v3.16.1) : $PWD est le worktree', () => {
+    const wt = '/Users/moi/Dev APP/router_app-1144'
+    expect(verifierBashAllowed(`cd "${wt}" && ${RUN} test --allow-import --frozen supabase/functions/`, [], racine, wt)).toBe(true)
+    expect(verifierBashAllowed(`cd "${wt}" && docker run --rm -v "${wt}:/repo:ro" -w /repo denoland/deno:2.9.6 deno check supabase/functions`, [], racine, wt)).toBe(true)
+    // Le montage de la racine depuis le worktree n'est plus « le dépôt » : refusé.
+    expect(verifierBashAllowed(`cd "${wt}" && docker run --rm -v "${racine}:/repo:ro" -w /repo denoland/deno:2.9.6 test x`, [], racine, wt)).toBe(false)
+  })
+
+  test('Windows : chemin de la racine en antislashs et casse différente', () => {
+    expect(verifierBashAllowed('docker run --rm -v "C:\\Users\\Moi\\router_app:/repo:ro" -w /repo denoland/deno:2.9.6 test supabase/functions', [], 'C:\\Users\\moi\\Router_App')).toBe(true)
+    expect(verifierBashAllowed('docker run --rm -v "C:\\Users\\moi\\autre:/repo:ro" -w /repo denoland/deno:2.9.6 test x', [], 'C:\\Users\\moi\\Router_App')).toBe(false)
+  })
+
+  test('le refus et le prompt donnent la forme Docker de Deno, avec :ro et --rm', () => {
+    const lectures = refusVerificateur([]).split('\n').find(l => l.startsWith('Lectures'))!
+    expect(lectures).toContain('Deno par Docker : docker run --rm -v "$PWD:/repo:ro" -w /repo denoland/deno:<version> deno test|check|lint|fmt --check … (montage :ro et --rm obligatoires).')
+    expect(VERIFIER_PROMPT).toContain('docker run --rm -v "$PWD:/repo:ro" -w /repo denoland/deno:<version> deno test|check|lint|fmt --check …, montage en lecture seule (:ro) et --rm obligatoires, deno écrit après l’image (sinon check échoue)')
+    // La forme du prompt et du refus passe le filtre, version remplie.
+    expect(ok('docker run --rm -v "$PWD:/repo:ro" -w /repo denoland/deno:2.9.6 deno test supabase/functions')).toBe(true)
+  })
+})
+
 describe('refusVerificateur (v3.14)', () => {
   test('liste les commandes confirmées, explique {fichiers} et la variante ciblée, rappelle les lectures', () => {
     const t = refusVerificateur([

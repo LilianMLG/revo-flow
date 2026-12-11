@@ -338,6 +338,89 @@ function estLecture(m: string[]): boolean {
   return LECTEURS.get(prog)?.(args) ?? false
 }
 
+// ── Deno par Docker (v3.16.2) ────────────────────────────────────────────
+
+/** L'image officielle de Deno, avec ou sans registre, version ou empreinte. */
+const IMAGE_DENO = /^(?:docker\.io\/)?denoland\/deno(?::[\w.-]+)?(?:@sha256:[a-f0-9]{64})?$/
+/** Les sous-commandes de deno qui vérifient sans écrire ; fmt seulement avec --check. */
+const DENO_LECTURES = new Set(['test', 'check', 'lint', 'fmt'])
+/** Les options de docker run sans valeur permises. */
+const DOCKER_SEULES = new Set(['--rm', '-i', '-t', '-it', '-ti', '--init', '--interactive', '--tty', '-q', '--quiet'])
+
+/** Une source de montage : le dossier courant ($PWD, ${PWD}, « . »), la racine, ou un chemin du dépôt, sans autre variable. */
+function sourceDuDepot(src: string, racine?: string): boolean {
+  const s = src.replace(/^(?:\$PWD|\$\{PWD\})(?=[\\/]|$)/, '.')
+  if (s === '' || /[$~`]/.test(s)) return false
+  return (!!cle(racine) && cle(s) === cle(racine)) || cheminDuDepot(s, racine)
+}
+
+/** -v source:destination:mode : la destination (chemin absolu du conteneur) d'un montage du dépôt en lecture seule, sinon undefined. */
+function montageLecture(v: string, racine?: string): string | undefined {
+  const m = /^(.+?):(\/[^:]*):([a-z,]+)$/.exec(v)
+  const modes = m?.[3]!.split(',') ?? []
+  return m && modes.includes('ro') && !modes.includes('rw') && sourceDuDepot(m[1]!, racine) && !m[2]!.split('/').includes('..') ? m[2] : undefined
+}
+
+/** Les options de docker run avec valeur permises, et la règle de leur valeur. -v est traité à part (montageLecture). */
+const DOCKER_VALEURS = new Map<string, (v: string, racine?: string) => boolean>([
+  ...['-w', '--workdir'].map((o): [string, (v: string) => boolean] => [o, v => v.startsWith('/') && !v.split('/').includes('..')]),
+  ...['-e', '--env'].map((o): [string, (v: string) => boolean] => [o, v => /^[A-Za-z_]\w*(=.*)?$/s.test(v)]),
+  ['--env-file', (v, racine) => sourceDuDepot(v, racine)],
+  ...['--network', '--net'].map((o): [string, (v: string) => boolean] => [o, v => ['none', 'bridge', 'default'].includes(v)]),
+  ['--platform', v => /^[\w./-]+$/.test(v)],
+  ['--pull', v => v === 'missing' || v === 'never'],
+  ['--entrypoint', v => v === 'deno'],
+])
+
+/** Un chemin donné à deno : sous un montage du conteneur, ou un chemin du dépôt (relatif sans « .. »). */
+function cheminDeno(a: string, montages: string[], racine?: string): boolean {
+  if (a.split(/[\\/]/).includes('..')) return false
+  return montages.some(d => a === d || a.startsWith(`${d.replace(/\/$/, '')}/`)) || cheminDuDepot(a, racine)
+}
+
+/** Les arguments de deno : test, check, lint ou fmt --check, sans option qui écrit ou ouvre les droits ; chemins du dépôt ou du montage. */
+function denoLecture(args: string[], montages: string[], racine?: string): boolean {
+  const [sous = '', ...reste] = args
+  if (!DENO_LECTURES.has(sous) || (sous === 'fmt' && !reste.includes('--check'))) return false
+  return reste.every(a => (a.startsWith('-') ? !OPTION_ECRIT.test(a) && (!a.includes('=') || cheminDeno(a.slice(a.indexOf('=') + 1), montages, racine)) : cheminDeno(a, montages, racine)))
+}
+
+/**
+ * docker run de l'image officielle de Deno, sans rien qui écrive hors du conteneur (v3.16.2) : --rm obligatoire, chaque montage -v du
+ * dépôt en lecture seule (:ro), seules les options de DOCKER_SEULES et DOCKER_VALEURS, puis « deno » facultatif et test, check, lint ou
+ * fmt --check (denoLecture). Pour les projets dont Deno tourne par Docker (Edge Functions Supabase sans Deno installé).
+ */
+function dockerDeno(m: string[], racine?: string): boolean {
+  if (m[0] !== 'docker' || m[1] !== 'run') return false
+  let rm = false
+  let entrypoint = false
+  const montages: string[] = []
+  let i = 2
+  for (; i < m.length && m[i]!.startsWith('-'); i++) {
+    const a = m[i]!
+    if (DOCKER_SEULES.has(a)) {
+      rm ||= a === '--rm'
+      continue
+    }
+    const egal = a.startsWith('--') ? a.indexOf('=') : -1
+    const nom = egal > 0 ? a.slice(0, egal) : a
+    const valeur = egal > 0 ? a.slice(egal + 1) : m[++i]
+    if (valeur === undefined) return false
+    if (nom === '-v' || nom === '--volume') {
+      const d = montageLecture(valeur, racine)
+      if (!d) return false
+      montages.push(d)
+      continue
+    }
+    if (!DOCKER_VALEURS.get(nom)?.(valeur, racine)) return false
+    entrypoint ||= nom === '--entrypoint'
+  }
+  const image = m[i] ?? ''
+  if (!rm || !IMAGE_DENO.test(image)) return false
+  const deno = m.slice(i + 1)
+  return denoLecture(!entrypoint && deno[0] === 'deno' ? deno.slice(1) : deno, montages, racine)
+}
+
 // ── Variantes des commandes confirmées (v3.14) ───────────────────────────
 
 /** Une commande confirmée : son argv, et son outil quand il est connu (VerifCommande). */
@@ -442,7 +525,7 @@ function sansCmd(m: string[]): string[] {
 function motsPermis(m: string[] | undefined, listes: readonly unknown[], racine?: string): boolean {
   if (!m?.length) return false
   const sans = sansCmd(m)
-  return listes.some(a => estConfirmee(m, argvDe(a)) || estConfirmee(sans, argvDe(a)) || estVariante(sans, a, racine)) || estLecture(m)
+  return listes.some(a => estConfirmee(m, argvDe(a)) || estConfirmee(sans, argvDe(a)) || estVariante(sans, a, racine)) || estLecture(m) || dockerDeno(m, racine)
 }
 
 /** Une commande permise sans changer de dossier : confirmée donnée exactement, ou sans enchaînement et permise mot à mot. */
@@ -521,7 +604,7 @@ export function refusVerificateur(confirmees: readonly Confirmee[], worktree?: s
       ? ['Commandes confirmées du flow (« {fichiers} » = un ou plusieurs chemins du dépôt) :', ...cmds]
       : ['Aucune commande confirmée pour ce flow : seules les lectures passent.']),
     'Une variante ciblée d’une commande de lint, de typage ou de tests passe aussi : même programme et sous-commande, puis des chemins du dépôt et des options, sans option qui écrit (--fix, --write, -u, --update-goldens, -o, --watch, --coverage…).',
-    'Lectures : git diff, show, log, status, blame, grep, rev-parse ; cat, ls, head, tail, grep, rg, find, jq, wc, diff, sort, sed -n, plutil -lint ; gh pr view, gh run view, gh api en GET. Sans ;, &&, |, <, > ni $( ).',
+    'Lectures : git diff, show, log, status, blame, grep, rev-parse ; cat, ls, head, tail, grep, rg, find, jq, wc, diff, sort, sed -n, plutil -lint ; gh pr view, gh run view, gh api en GET ; Deno par Docker : docker run --rm -v "$PWD:/repo:ro" -w /repo denoland/deno:<version> deno test|check|lint|fmt --check … (montage :ro et --rm obligatoires). Sans ;, &&, |, <, > ni $( ).',
     ...(worktree
       ? [`Le flow est dans le worktree ${worktree} : lance-y les commandes avec ${cdWorktree(worktree)}, seul enchaînement permis (un seul cd, vers ce dossier exactement).`]
       : []),
@@ -688,7 +771,7 @@ export const VERIFIER_PROMPT = [
   '1. Une preuve s’exécute, elle ne se déclare pas. Un « ok » exige une commande que TU as lancée pendant cette vérification et un extrait de sa sortie qui montre le critère tenu (le test nommé qui passe, la sortie attendue). Lire le code ne suffit jamais pour un « ok ». Ce que les agents affirment dans leurs réponses ne compte pas.',
   '2. « ko » : la commande et l’extrait qui montrent l’échec, ou le fichier et la ligne qui contredisent le critère, avec la raison.',
   '3. « non-verifiable » : aucune commande permise ne peut le montrer (serveur, émulateur, navigateur, service externe, donnée absente) — sauf si ta tâche t’ouvre la preuve web ou la preuve mobile : alors demande le serveur ou l’app et observe, voir « Preuve web » et « Preuve mobile » ; dis ce qui manquerait et ce que tu as pu vérifier à côté. Entre « ok » et « non-verifiable », dans le doute, choisis « non-verifiable » : ne devine jamais un « ok ».',
-  '4. Lecture seule : tu ne modifies, ne crées ni ne supprimes aucun fichier, et tu ne corriges rien. Bash est filtré : les commandes confirmées données dans ta tâche ; leurs variantes ciblées pour le lint, le typage et les tests (même programme et sous-commande, puis des chemins du dépôt et des options, sans option qui écrit : --fix, --write, -u, --update-goldens, -o, --watch) ; et les lectures git diff, git show, git log, git status, git grep, git rev-parse, cat, ls, head, tail, grep, rg, find, jq, wc, diff, sort, sed -n \'10,40p\', plutil -lint, gh pr view, gh run view, gh api en GET. Pas d’enchaînement (;, &&, |), pas de redirection (>, <), pas de $( ) ni de backticks. Seule exception : quand ta tâche donne le worktree du flow, cd "<ce worktree>" && <commande permise>. Une commande refusée : le refus liste ce qui passe ; prends une variante ou une autre lecture, ne cherche pas à contourner.',
+  '4. Lecture seule : tu ne modifies, ne crées ni ne supprimes aucun fichier, et tu ne corriges rien. Bash est filtré : les commandes confirmées données dans ta tâche ; leurs variantes ciblées pour le lint, le typage et les tests (même programme et sous-commande, puis des chemins du dépôt et des options, sans option qui écrit : --fix, --write, -u, --update-goldens, -o, --watch) ; et les lectures git diff, git show, git log, git status, git grep, git rev-parse, cat, ls, head, tail, grep, rg, find, jq, wc, diff, sort, sed -n \'10,40p\', plutil -lint, gh pr view, gh run view, gh api en GET ; et Deno par Docker quand le projet le lance ainsi (Edge Functions sans Deno installé) : docker run --rm -v "$PWD:/repo:ro" -w /repo denoland/deno:<version> deno test|check|lint|fmt --check …, montage en lecture seule (:ro) et --rm obligatoires, deno écrit après l’image (sinon check échoue), sans -A ni --allow-write. Pas d’enchaînement (;, &&, |), pas de redirection (>, <), pas de $( ) ni de backticks. Seule exception : quand ta tâche donne le worktree du flow, cd "<ce worktree>" && <commande permise>. Une commande refusée : le refus liste ce qui passe ; prends une variante ou une autre lecture, ne cherche pas à contourner.',
   '5. Triche : un test sauté (.skip, .only, xit), une assertion retirée, un @ts-ignore, un eslint-disable ou un as any ajouté pour faire passer, une config de lint ou de test assouplie : cite-le dans la preuve du critère concerné et juge « ko ».',
   '6. Méthode : lis le diff (git diff, git diff --stat), puis pour chaque critère trouve le test ou la sortie qui le couvre, lance la commande, lis la sortie, puis juge.',
   '',
