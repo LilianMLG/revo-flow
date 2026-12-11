@@ -15,6 +15,12 @@ export const FICHIERS = '{fichiers}'
 export const SORTIES = '{sorties}'
 
 /**
+ * Le jeton remplacé par le runner, à l'exécution, par le chemin absolu du dossier où la porte travaille (la racine du projet, ou le worktree
+ * du flow) : la source du montage Docker de Deno (« {racine}:/repo:ro », v3.17). fill le laisse passer tel quel.
+ */
+export const RACINE = '{racine}'
+
+/**
  * Longueur max des fichiers d'un lancement, en caractères : `cmd /c` refuse une ligne de plus de 8 191 caractères sous Windows.
  * Au-delà, la commande est découpée en plusieurs lancements (même id).
  */

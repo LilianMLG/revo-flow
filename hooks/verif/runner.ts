@@ -7,7 +7,7 @@ import { baseFor, classify } from './base'
 import { CRAP_SEUIL, analysable, coverageFiles, coverageFormatOf, coverageOf, crapErreurs, crapOf, crapText, langOf, mergeCoverage, type Couverture, type CrapFonction, type Lang } from './crap'
 import { INTROUVABLE, parseOutput, signatureKey, type ParseCtx } from './parse'
 import { dureeText } from './report'
-import { FICHIERS, SORTIES, isDart, norm, parFichierOf, plan, toolOf, withShell, type Lancement } from './scope'
+import { FICHIERS, RACINE, SORTIES, isDart, norm, parFichierOf, plan, toolOf, withShell, type Lancement } from './scope'
 
 /**
  * Ce que la vérification demande au moteur. racine : chemin absolu du projet ; sorties : dossier absolu ~/.claude/revo-flow/verif/<flow>.
@@ -107,6 +107,11 @@ export function fillSorties(io: Pick<VerifIo, 'os' | 'sorties'>, argv: string[])
   return argv.map(t => (t.includes(SORTIES) ? t.replace(SORTIES_RE, (_, rest: string) => joinPath(io, io.sorties, rest.replace(/^\//, ''))) : t))
 }
 
+/** argv dont le jeton '{racine}' est remplacé par le dossier où la porte travaille (v3.17 : la source du montage Docker de Deno). */
+export function fillRacine(io: Pick<VerifIo, 'racine'>, argv: string[]): string[] {
+  return argv.map(t => (t.includes(RACINE) ? t.split(RACINE).join(io.racine.replace(/[\\/]+$/, '')) : t))
+}
+
 /** Le refus du garde de Claude Code (sec-default) : un mod ne lance pas une commande que les permissions de la session ne permettent pas en Bash. */
 const REFUS_PERMISSION = /repeats a Bash call that is not allowed/i
 
@@ -127,7 +132,8 @@ export function refusPermission(msg: string, argv: readonly string[], os: 'windo
  * la main sans lever, à un code non nul (ou absent) arrivé au bout du délai.
  */
 async function exec(io: VerifIo, lancement: Lancement, timeoutMs: number): Promise<Exec> {
-  const l = lancement.argv.some(t => t.includes(SORTIES)) ? { ...lancement, argv: fillSorties(io, lancement.argv) } : lancement
+  const jetons = lancement.argv.some(t => t.includes(SORTIES) || t.includes(RACINE))
+  const l = jetons ? { ...lancement, argv: fillRacine(io, fillSorties(io, lancement.argv)) } : lancement
   const t0 = await io.now()
   try {
     const r = await io.run(withShell(l.argv, io.os), { cwd: joinPath(io, io.racine, l.cwd), timeoutMs })

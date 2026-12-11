@@ -32,6 +32,7 @@ import { readSnapshot, resumedFlow, type FlowSnapshot } from '../hooks/reprise'
 import type { JournalEntry } from '../hooks/lib'
 import type { Flow, FlowAgent } from '../types'
 import type { CacheStats } from '../types/cache'
+import type { ProjetVerif } from '../types/verif'
 import { MACOS, OSES, WINDOWS, diskKey, native, type Os } from './helpers/os'
 
 const rootOf = (os: Os) => native(os, 'Documents', 'Front', 'ui-vel')
@@ -1908,6 +1909,54 @@ test('commandes : Échap à la question, pas de vérification pour ce flow ; Aju
   } as never)
   expect(JSON.stringify(fixed)).toMatch(/1 commande confirmée par l’utilisateur/)
   expect(w.asked.at(-1)!).toMatch(/tsconfig\.app\.json · orchestrateur/)
+})
+
+test('v3.17 : projet confirmé avant Deno, la porte redétecte ; seules les commandes deno nouvelles font reposer la question, une fois', async ($, on) => {
+  const w = world(on)
+  seedVerif(w, WINDOWS)
+  const ci = '.github/workflows/ci.yml'
+  const docker = (sous: string) => [`      - run: docker run --rm -v "$PWD:/repo" -w /repo \\`, '          denoland/deno:2.9.6 \\', `          ${sous} --frozen supabase/functions/`]
+  w.disk[diskKey(`${ROOT}\\.github\\workflows\\ci.yml`)] = ['jobs:', '  deno:', '    steps:', ...docker('test'), ...docker('deno check')].join('\n')
+  // Dossier caché, absent du graphe : la porte le liste sur le disque.
+  w.lists[diskKey(`${ROOT}\\.github\\workflows`)] = [{ name: 'ci.yml', kind: 'file' }, { name: 'LISEZMOI.md', kind: 'file' }]
+  w.ctl.answer = 'Utiliser'
+  await launch($, w)
+  expect(w.asked).toHaveLength(1)
+  expect(w.asked[0]!).toMatch(/deno test \(Docker\) \(tout le projet, si un fichier supabase\/functions\/\*\*\/\*\.\{ts,/)
+  expect(w.asked[0]!).toMatch(/Docker doit être lancé pendant la porte/)
+  await run($, 'stop')
+
+  // Le graphe d'un projet confirmé par la v3.16 : sans les commandes deno, sans version de détection, sans le workflow qu'elle ne voyait pas.
+  const cle = Object.keys(w.disk).find(k => /\/graphs\/[^/]+\.json$/.test(k))!
+  const verifDe = () => (JSON.parse(w.disk[cle]!) as { projet: { verif: ProjetVerif } }).projet.verif
+  const g = JSON.parse(w.disk[cle]!) as { projet: { verif: ProjetVerif } }
+  const { detection, ...ancien } = g.projet.verif
+  expect(detection).toBe(2)
+  expect(Object.keys(ancien.manifestes)).toContain(ci)
+  const { [ci]: _ci, ...manifestes } = ancien.manifestes
+  w.disk[cle] = JSON.stringify({ ...g, projet: { ...g.projet, verif: { ...ancien, manifestes, commandes: ancien.commandes.filter(c => !c.id.startsWith('deno-')) } } })
+  await w.clock.advance(60_000)
+  await launch($, w)
+  expect(w.asked).toHaveLength(2)
+  // w.asked garde l'appel AskUserQuestion en JSON : les sauts de ligne y sont échappés.
+  expect(w.asked[1]!).toMatch(/"question":"Nouveau depuis ta dernière confirmation : deno check \(Docker\), deno test \(Docker\)\.\\n\\nrevo-flow a trouvé ces vérifications pour ui-vel :/)
+  expect(verifDe().commandes.map(c => c.id)).toEqual(['typecheck', 'deno-check', 'deno-test'])
+  expect(verifDe().detection).toBe(2)
+  expect(Object.keys(verifDe().manifestes)).toContain(ci)
+  await run($, 'stop')
+
+  // Détection notée : plus de question. Graphe à jour mais sans version (deno déjà confirmé) : la version est notée sans question.
+  await w.clock.advance(60_000)
+  await launch($, w)
+  await run($, 'stop')
+  const h = JSON.parse(w.disk[cle]!) as { projet: { verif: ProjetVerif } }
+  const { detection: _d, ...sansVersion } = h.projet.verif
+  w.disk[cle] = JSON.stringify({ ...h, projet: { ...h.projet, verif: sansVersion } })
+  await w.clock.advance(60_000)
+  await launch($, w)
+  expect(w.asked).toHaveLength(2)
+  expect(verifDe().detection).toBe(2)
+  expect(verifDe().commandes.map(c => c.id)).toEqual(['typecheck', 'deno-check', 'deno-test'])
 })
 
 test('verif off : ni outil verif, ni consigne de porte, ni question', { options: { verif: 'off' } }, async ($, on) => {
