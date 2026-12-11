@@ -3,7 +3,7 @@
 // Rien de ce qui est proposé n'écrit : jamais lint:fix, format --write, -u ni build ; les formats machine sont préférés (JSON, machine).
 import type { ProjetVerif, VerifCommande, VerifOutil, VerifPortee, VerifSource } from '../../types/verif'
 import { CRAP_SEUIL, coverageArgs } from './crap'
-import { FICHIERS, SORTIES, norm, toolOf } from './scope'
+import { FICHIERS, RACINE, SORTIES, norm, toolOf } from './scope'
 
 /** Chemins relatifs à lire s'ils existent ; leur hash git est gardé dans projet.verif.manifestes (un hash changé redemande la confirmation). */
 export const MANIFESTES: string[] = [
@@ -27,6 +27,12 @@ export const MANIFESTES: string[] = [
 export const PLUGIN_JSON = '.claude-plugin/plugin.json'
 
 /**
+ * La version de la détection, rangée dans projet.verif.detection à la confirmation. Quand elle monte, la porte redétecte les commandes d'un
+ * projet déjà confirmé et ne repose la question que si de nouvelles commandes apparaissent (nouvellesCommandes). 2 : Deno (v3.17).
+ */
+export const DETECTION = 2
+
+/**
  * Chemins dont seule la présence compte (pièges d'environnement), jamais hachés : à passer dans `sondes` de detectCommands (chemin → existe).
  * node_modules : l'un des quatre suffit ; .dart_tool : `flutter pub get` fait ; plugin.json : un mod (sa version change à chaque livraison,
  * le hacher redemanderait la confirmation à chaque fois).
@@ -38,12 +44,21 @@ const MAX_PAQUETS = 40
 /** Profondeur de scripts suivis (npm run a → npm run b → …). */
 const MAX_DEPTH = 4
 
+/** Le dossier des workflows GitHub : caché, il n'est pas dans le graphe ; la porte et le doctor le listent sur le disque (v3.17). */
+export const WORKFLOWS = '.github/workflows'
+const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/
+
+/** Les chemins des workflows GitHub d'après les noms listés dans .github/workflows. */
+export function workflowsDe(noms: readonly string[]): string[] {
+  return noms.filter(n => /^[^/\\]+\.ya?ml$/.test(n)).map(n => `${WORKFLOWS}/${n}`)
+}
+
 /** MANIFESTES, plus ceux des paquets d'un monorepo (packages/x/pubspec.yaml et son env.test, packages/x/package.json) et les workflows GitHub présents. */
 export function manifestPaths(files: string[]): string[] {
   const out = new Set(MANIFESTES)
   let paquets = 0
   for (const f of files.map(norm).sort()) {
-    if (/^\.github\/workflows\/[^/]+\.ya?ml$/.test(f)) out.add(f)
+    if (WORKFLOW.test(f)) out.add(f)
     if (paquets >= MAX_PAQUETS || /(^|\/)(node_modules|\.dart_tool|build|example|ios|android|macos|windows|linux|web)\//.test(f)) continue
     const dart = /^((?:[^/]+\/){1,3})pubspec\.yaml$/.exec(f)
     if (dart) {
@@ -118,8 +133,21 @@ type Kind =
   | 'dart-test'
   | 'build-runner'
   | 'codegen'
-/** Un appel d'outil trouvé : toks = arguments après l'outil ; script = le script qui l'appelle directement. */
-type Hit = { kind: Kind; toks: string[]; source: VerifSource; origine: string; script?: string; flutterAnalyze?: boolean; envs: string[] }
+  | 'deno'
+/**
+ * Un appel d'outil trouvé : toks = arguments après l'outil ; script = le script qui l'appelle directement. deno (v3.17) : la sous-commande,
+ * et pour un appel par Docker l'image et la destination du montage du dépôt (toks = arguments après la sous-commande).
+ */
+type Hit = {
+  kind: Kind
+  toks: string[]
+  source: VerifSource
+  origine: string
+  script?: string
+  flutterAnalyze?: boolean
+  envs: string[]
+  deno?: { sous: string; image?: string; dest?: string }
+}
 
 /** Une ligne en jetons, guillemets simples ou doubles retirés. */
 function tokens(s: string): string[] {
@@ -149,6 +177,87 @@ function melosScript(text: string, name: string): string | undefined {
   }
   return undefined
 }
+
+// ── Deno (v3.17) ──────────────────────────────────────────────────────────
+
+/** Les sous-commandes de deno qui vérifient sans écrire ; fmt seulement avec --check. */
+const DENO_SOUS = new Set(['test', 'check', 'lint', 'fmt'])
+/** Un appel de deno qui écrit ou ne rend pas la main n'est jamais retenu. */
+const DENO_ECRIT = /^--(fix|watch)(=|$)/
+/** L'image officielle de Deno, avec ou sans registre, version ou empreinte. */
+const IMAGE_DENO = /^(?:docker\.io\/)?denoland\/deno(?::[\w.-]+)?(?:@sha256:[a-f0-9]{64})?$/
+/** Les options de docker run qui prennent une valeur (forme séparée). */
+const DOCKER_VALEUR = new Set(['-v', '--volume', '-w', '--workdir', '-e', '--env', '--env-file', '--network', '--net', '--platform', '--pull', '--entrypoint', '--name', '-u', '--user', '--mount', '-p', '--publish', '-m', '--memory', '--cpus', '--add-host', '-l', '--label', '--tmpfs', '--cap-add', '--cap-drop', '--security-opt', '--ulimit', '--device', '--gpus', '-h', '--hostname', '--dns', '--shm-size'])
+
+/**
+ * `docker run [options] denoland/deno[:version] [deno] <sous-commande> …` (CI de router_app) : les arguments de deno, l'image et la
+ * destination du montage du dépôt (-v "$PWD:/repo" → /repo, sinon le dossier -w). undefined pour une autre image.
+ */
+function dockerDenoCi(toks: string[]): { args: string[]; image: string; dest?: string } | undefined {
+  let dest: string | undefined
+  let dossier: string | undefined
+  let entrypoint = false
+  let i = 0
+  for (; i < toks.length && toks[i]!.startsWith('-'); i++) {
+    const t = toks[i]!
+    const egal = t.startsWith('--') ? t.indexOf('=') : -1
+    const nom = egal > 0 ? t.slice(0, egal) : t
+    const valeur = egal > 0 ? t.slice(egal + 1) : DOCKER_VALEUR.has(t) ? toks[++i] : undefined
+    if ((nom === '-v' || nom === '--volume') && valeur && !dest) dest = /^(?:\$PWD|\$\{PWD\}|\.)[^:]*:(\/[^:]*)/.exec(valeur)?.[1]
+    if ((nom === '-w' || nom === '--workdir') && valeur) dossier = valeur
+    if (nom === '--entrypoint') entrypoint = valeur === 'deno'
+  }
+  const image = toks[i]
+  if (!image || !IMAGE_DENO.test(image)) return undefined
+  const args = toks.slice(i + 1)
+  const d = dest ?? dossier
+  return { args: !entrypoint && args[0] === 'deno' ? args.slice(1) : args, image, ...(d ? { dest: d.replace(/\/+$/, '') || '/' } : {}) }
+}
+
+/** Les options de deno qui prennent une valeur (forme séparée). */
+const DENO_VALEUR = new Set(['-c', '--config', '--import-map', '--ext', '--location', '--filter', '--reporter', '--junit-path', '--seed', '--v8-flags', '--cert', '--log-level', '-L'])
+/**
+ * Les options de deno gardées : permissions qui n'écrivent pas (pas --allow-write, -run, -ffi, -all ni -A), verrou, configuration, contrôle
+ * de type. Écartées : écriture, couverture, rapports, filtres, rechargement.
+ */
+const DENO_GARDE = /^(?:--allow-(?!write|run|ffi|all)[\w-]+(?:=.*)?|--deny-[\w-]+(?:=.*)?|--frozen(?:=\w+)?|--no-lock|--lock(?:=.*)?|-c|--config(?:=.*)?|--import-map(?:=.*)?|--no-check(?:=.*)?|--check|--unstable[\w-]*|--no-npm|--no-remote|--cached-only|-q|--quiet|--doc|--permit-no-files|--ignore=.*|--ext(?:=.*)?|--location(?:=.*)?|--parallel|--fail-fast(?:=.*)?|--env-file(?:=.*)?)$/
+
+/** Ce que -A (--allow-all) devient : tous les droits sauf écrire, lancer un programme et charger une bibliothèque native. */
+const DENO_TOUT_LIRE = ['--allow-read', '--allow-env', '--allow-net', '--allow-sys', '--allow-import']
+
+/**
+ * Les options gardées et les chemins (relatifs au dépôt, sans « / » final ; un chemin du conteneur sous le montage est ramené au dépôt)
+ * d'un appel de deno. -A devient DENO_TOUT_LIRE (les tests qui lisent l'environnement ou le réseau passent, rien n'écrit), seul.
+ */
+function denoArgs(toks: string[], dest: string | undefined): { opts: string[]; chemins: string[] } {
+  const tout = toks.some(t => t === '-A' || t === '--allow-all')
+  const opts: string[] = tout ? [...DENO_TOUT_LIRE] : []
+  const chemins: string[] = []
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i]!
+    if (t.startsWith('-')) {
+      const valeur = DENO_VALEUR.has(t) ? toks[++i] : undefined
+      if (DENO_GARDE.test(t) && !(tout && t.startsWith('--allow-'))) opts.push(t, ...(valeur !== undefined ? [valeur] : []))
+      continue
+    }
+    const p = dest && t.startsWith(`${dest}/`) ? t.slice(dest.length + 1) : t
+    const c = norm(p).replace(/\/+$/, '')
+    if (c && c !== '.' && !/^([A-Za-z]:)?\//.test(c) && !c.split('/').includes('..') && !/[$~`]/.test(c)) chemins.push(c)
+  }
+  return { opts, chemins }
+}
+
+/** Les extensions dont un changement relance deno. */
+const DENO_EXT = '{ts,tsx,js,jsx,mts,mjs,json,jsonc}'
+
+/** Le déclencheur d'une commande deno : un fichier de ses dossiers ({supabase/functions,tools}/**\/*.ts…), ou tout fichier deno. */
+function denoDeclencheur(chemins: string[]): string {
+  const dossiers = chemins.filter(c => !/\.[A-Za-z]+$/.test(c.split('/').pop() ?? ''))
+  if (!chemins.length || dossiers.length < chemins.length) return `**/*.${DENO_EXT}`
+  return `${dossiers.length > 1 ? `{${dossiers.join(',')}}` : dossiers[0]}/**/*.${DENO_EXT}`
+}
+
+const DENO_OUTIL: Record<string, VerifOutil> = { test: 'tests', check: 'typage', lint: 'lint', fmt: 'format' }
 
 /** Un segment de commande (sans &&, ;, |) : l'outil qu'il appelle, ou le script qu'il délègue. */
 function scanSegment(seg: string, origine: string, source: VerifSource, ctx: Ctx, depth: number, script: string | undefined, out: Hit[], herite: string[]) {
@@ -195,8 +304,17 @@ function scanSegment(seg: string, origine: string, source: VerifSource, ctx: Ctx
     if (corps !== undefined) scanLine(corps.replace(/^melos exec\s+(?:--\s+)?/, ''), `${origine} (melos ${name})`, source, ctx, depth + 1, script, out, envs)
     return
   }
-  if (rest(1).some(x => ECRIT.has(x))) return
   const hit = (kind: Kind, toks: string[], extra: Partial<Hit> = {}) => out.push({ kind, toks, source, origine, script, envs, ...extra })
+  // Deno (v3.17), natif ou par l'image Docker officielle : avant le filtre ECRIT, car -w est le dossier de travail de docker run.
+  const appel: { args: string[]; image?: string; dest?: string } | undefined = a === 'deno' ? { args: rest(1) } : a === 'docker' && b === 'run' ? dockerDenoCi(rest(2)) : undefined
+  if (appel) {
+    const [sous = '', ...args] = appel.args
+    const lecture = DENO_SOUS.has(sous) && (sous !== 'fmt' || args.includes('--check')) && !args.some(x => DENO_ECRIT.test(x))
+    if (lecture) hit('deno', args, { deno: { sous, ...(appel.image ? { image: appel.image } : {}), ...(appel.dest ? { dest: appel.dest } : {}) } })
+    return
+  }
+  if (a === 'docker') return
+  if (rest(1).some(x => ECRIT.has(x))) return
   switch (a) {
     case 'eslint':
       return hit('eslint', rest(1))
@@ -242,16 +360,25 @@ function scanLine(line: string, origine: string, source: VerifSource, ctx: Ctx, 
   for (const seg of line.split(/\s*(?:&&|\|\||;|\|)\s*/)) scanSegment(seg.trim(), origine, source, ctx, depth, script, out, envs)
 }
 
-/** Un fichier de CI (GitLab, GitHub, lefthook) lu comme texte : chaque ligne non commentée, préfixes YAML retirés. */
+/**
+ * Un fichier de CI (GitLab, GitHub, lefthook) lu comme texte : chaque ligne non commentée, préfixes YAML retirés. Une ligne finie par « \ »
+ * continue sur la suivante (v3.17 : `docker run … \` puis l'image puis la commande, sur trois lignes).
+ */
 function scanCi(text: string, origine: string, ctx: Ctx, out: Hit[]) {
+  let suite = ''
   for (const raw of text.split(/\r?\n/)) {
     let l = raw.trim()
-    if (!l || l.startsWith('#')) continue
-    while (l.startsWith('- ')) l = l.slice(2).trim()
-    l = l.replace(/^(run|script|command|cmd)\s*:\s*/, '').replace(/^\|\s*$/, '')
-    l = l.replace(/^(['"])(.*)\1$/, '$2')
-    if (l) scanLine(l, origine, 'ci', ctx, 0, undefined, out)
+    if (suite) l = `${suite} ${l}`
+    else {
+      if (!l || l.startsWith('#')) continue
+      while (l.startsWith('- ')) l = l.slice(2).trim()
+      l = l.replace(/^(run|script|command|cmd)\s*:\s*/, '').replace(/^\|\s*$/, '')
+      l = l.replace(/^(['"])(.*)\1$/, '$2')
+    }
+    suite = /(^|\s)\\$/.test(l) ? l.replace(/\s*\\$/, '') : ''
+    if (!suite && l) scanLine(l, origine, 'ci', ctx, 0, undefined, out)
   }
+  if (suite) scanLine(suite, origine, 'ci', ctx, 0, undefined, out)
 }
 
 /** Les scripts jamais suivis : build, démarrage, déploiement, e2e, correction, formatage qui écrit. */
@@ -543,6 +670,20 @@ export function detectCommands(input: { stack: string; files: string[]; read: Re
     if (ciRef && read['env.test'] === undefined && !pieges.some(p => p.startsWith('env.test absent'))) pieges.push('env.test absent : la CI y fait référence ; les tests qui en dépendent échoueront')
   }
 
+  // ── Deno (v3.17) : seulement ce que la CI ou un script lance, natif ou par l'image Docker officielle (dépôt monté en lecture seule) ──
+  let parDocker: string | undefined
+  for (const sous of ['fmt', 'lint', 'check', 'test']) {
+    const h = hits.find(x => x.kind === 'deno' && x.deno?.sous === sous && x.source === 'ci') ?? hits.find(x => x.kind === 'deno' && x.deno?.sous === sous)
+    if (!h?.deno) continue
+    const dest = h.deno.dest && h.deno.dest !== '/' ? h.deno.dest : '/repo'
+    const { opts, chemins } = denoArgs(h.toks, h.deno.dest)
+    const deno = ['deno', sous, ...(sous === 'fmt' && !opts.includes('--check') ? ['--check'] : []), ...opts, ...chemins]
+    const argv = h.deno.image ? ['docker', 'run', '--rm', '-v', `${RACINE}:${dest}:ro`, '-w', dest, '-e', 'NO_COLOR=1', h.deno.image, ...deno] : deno
+    parDocker ??= h.deno.image
+    add({ id: `deno-${sous}`, outil: DENO_OUTIL[sous]!, argv, portee: 'projet', format: 'deno', declencheur: denoDeclencheur(chemins), ...from(h, '') })
+  }
+  if (parDocker) pieges.push(`Deno tourne par Docker (${parDocker}), dépôt monté en lecture seule : Docker doit être lancé pendant la porte`)
+
   // ── Mod Claude Code ──
   commandes.push(...modCommands(files, present(PLUGIN_JSON) || input.sondes?.[PLUGIN_JSON] === true))
 
@@ -563,9 +704,26 @@ export function withoutCrap(commandes: VerifCommande[]): VerifCommande[] {
 export function needsConfirm(verif: ProjetVerif | undefined, hashes: Record<string, string>): boolean {
   if (!verif || !verif.confirme || verif.confirme.par !== 'utilisateur') return true
   const avant = verif.manifestes
+  // Confirmé avant la v3.17, la porte ne voyait pas les workflows GitHub : leur apparition seule ne redemande rien (nouvellesCommandes s'en charge).
+  const invisibles = (verif.detection ?? 1) < 2
   const cles = new Set([...Object.keys(avant), ...Object.keys(hashes)])
-  for (const k of cles) if (avant[k] !== hashes[k]) return true
+  for (const k of cles) {
+    if (invisibles && !(k in avant) && WORKFLOW.test(k)) continue
+    if (avant[k] !== hashes[k]) return true
+  }
   return false
+}
+
+/** Les commandes que chaque version de la détection sait trouver en plus de la précédente (2 : Deno, v3.17). */
+const AJOUTS: Record<number, (id: string) => boolean> = { 2: id => id.startsWith('deno-') }
+
+/**
+ * Les commandes détectées qu'un projet confirmé à la détection `depuis` n'a pas, parmi celles que les versions suivantes ont ajoutées
+ * (v3.17) : seules elles font reposer la question. Une commande que l'utilisateur avait retirée (Ajuster) ne revient pas.
+ */
+export function nouvellesCommandes(trouvees: VerifCommande[], confirmees: VerifCommande[], depuis: number): VerifCommande[] {
+  const ajoutee = (id: string) => Object.entries(AJOUTS).some(([v, f]) => Number(v) > depuis && f(id))
+  return trouvees.filter(c => ajoutee(c.id) && !confirmees.some(o => o.id === c.id))
 }
 
 /** Le nom court d'une commande, pour la question, le panneau et le rapport : 'eslint', 'nuxi typecheck', 'vitest related', 'flutter test'… */
@@ -577,6 +735,11 @@ export function commandLabel(c: VerifCommande): string {
   const sub = c.argv[i + 1]
   if (t === 'npm' || t === 'yarn' || t === 'pnpm') return c.argv.slice(i + 1).filter(x => x !== 'run').join(' ') || c.id
   if (t === 'claude' && sub === 'plugin') return `claude plugin ${c.argv[i + 2] ?? ''}`.trim()
+  if (t === 'docker' || t === 'deno') {
+    const d = c.argv.indexOf('deno')
+    const sous = d >= 0 ? c.argv[d + 1] : undefined
+    if (sous) return `deno ${sous}${t === 'docker' ? ' (Docker)' : ''}`
+  }
   if (t === 'nuxi' || t === 'dart' || t === 'flutter' || (t === 'vitest' && sub === 'related') || t === 'biome') {
     if (t === 'dart' && sub === 'run') return c.argv[i + 2] ?? c.id
     return sub && !sub.startsWith('-') ? `${t} ${sub}` : t
@@ -597,12 +760,12 @@ function sourceLabel(c: VerifCommande): string {
 /** argv lisible : '{fichiers}' devient '<fichiers>', '{sorties}' devient '<sorties>'. */
 export const argvText = (argv: string[]) =>
   argv
-    .map(t => (t === FICHIERS ? '<fichiers>' : t.split(SORTIES).join('<sorties>')))
+    .map(t => (t === FICHIERS ? '<fichiers>' : t.split(SORTIES).join('<sorties>').split(RACINE).join('<racine>')))
     .map(t => (/\s/.test(t) ? `"${t}"` : t))
     .join(' ')
 
 /** Le texte de la question de confirmation (§6.4) : chaque commande exacte, sa portée, sa source ; puis les pièges. */
-export function commandsQuestion(nom: string, commandes: VerifCommande[], pieges: string[]): string {
+export function commandsQuestion(nom: string, commandes: VerifCommande[], pieges: string[], nouvelles?: string[]): string {
   if (!commandes.length) {
     const lignes = [`revo-flow n'a trouvé aucune vérification pour ${nom} (ni CI, ni script lint / typecheck / test, ni outil connu).`]
     if (pieges.length) lignes.push('', 'À savoir :', ...pieges.map(p => `  · ${p}`))
@@ -610,6 +773,8 @@ export function commandsQuestion(nom: string, commandes: VerifCommande[], pieges
     return lignes.join('\n')
   }
   const lignes = [`revo-flow a trouvé ces vérifications pour ${nom} :`]
+  // Une détection plus récente (v3.17) : ce qui est nouveau depuis la dernière confirmation, avant la liste complète.
+  if (nouvelles?.length) lignes.unshift(`Nouveau depuis ta dernière confirmation : ${nouvelles.join(', ')}.`, '')
   for (const c of commandes) {
     if (c.format === 'crap') {
       // Rien à lancer : la ligne dit ce que fait la commande, pas un argv vide.

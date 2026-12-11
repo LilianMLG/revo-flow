@@ -24,7 +24,7 @@ import { cheminsChanges } from '../livraison'
 import { ARCHI_CRITERE, ARCHI_DOCS, ARCHI_ID, archiTask, definedNames, definitionPattern, duplicateHints, homonymHints, parseNameStatus, placementHints } from './archi'
 import { addBase, baseFor } from './base'
 import { CRAP_SEUIL } from './crap'
-import { MANIFESTES, SONDES, commandsQuestion, detectCommands, flutterVersionTrap, fvmVersion, manifestPaths, needsConfirm, withoutCrap } from './detect'
+import { DETECTION, MANIFESTES, SONDES, WORKFLOWS, commandsQuestion, commandLabel, detectCommands, flutterVersionTrap, fvmVersion, manifestPaths, needsConfirm, nouvellesCommandes, withoutCrap, workflowsDe } from './detect'
 import { detectCheats, fichiersDuDiff, freeze, frozenDenial, isTestFile, parseVerdicts, rehash, testerDenial, unfreeze, verifierTask } from './garde'
 import { frameworkLabel, verifierMobileTask } from './mobile'
 import { mobileAppOf, mobileDispo, mobileTool, stopMobile } from './mobile-flux'
@@ -208,6 +208,12 @@ function learnedOf(c: VerifCommande | undefined): Pick<VerifCommande, 'dureeMs' 
 }
 
 /** Les commandes détectées, en gardant ce que le projet avait appris de celles qui ne changent pas (durées, exclusions) et celles ajoutées par l'orchestrateur. */
+/** Les commandes dans l'ordre d'exécution de la porte (génération, format, lint, typage, tests, qualité), stable. */
+function ordonne(commandes: VerifCommande[]): VerifCommande[] {
+  const ordre: VerifOutil[] = ['generation', 'format', 'lint', 'typage', 'tests', 'qualite']
+  return [...commandes].sort((a, b) => ordre.indexOf(a.outil) - ordre.indexOf(b.outil))
+}
+
 function mergeCommands(found: VerifCommande[], prev: VerifCommande[] | undefined): VerifCommande[] {
   const old = new Map((prev ?? []).map(c => [c.id, c]))
   const merged = found.map(c => {
@@ -248,9 +254,11 @@ export async function startVerif(cx: PorteCx, flowId: string): Promise<string | 
   if (!ref) return undefined
   const graph = await cx.graphOf(ref, { build: true }).catch(cx.avale('cache.graphe', null))
   if (!graph) return undefined
-  const files = Object.keys(graph.fichiers)
-  const paths = [...new Set([...MANIFESTES, ...manifestPaths(files)])]
   const io = cx
+  // Les workflows GitHub, dossier caché absent du graphe : listés sur le disque (v3.17, la CI de router_app lance Deno).
+  const workflows = workflowsDe(await io.fs.list(`${normalizePath(ref.racine)}/${WORKFLOWS}`).catch(() => []))
+  const files = [...new Set([...Object.keys(graph.fichiers), ...workflows])]
+  const paths = [...new Set([...MANIFESTES, ...manifestPaths(files)])]
   const texts = await Promise.all(paths.map(p => io.fs.read(`${normalizePath(ref.racine)}/${p}`).then(t => (typeof t === 'string' ? t : undefined), () => undefined)))
   const readMap: Record<string, string | undefined> = Object.fromEntries(paths.map((p, i) => [p, texts[i]]))
   const hashes = await hashFiles(cx, ref.racine, paths.filter(p => readMap[p] !== undefined))
@@ -287,18 +295,26 @@ export async function startVerif(cx: PorteCx, flowId: string): Promise<string | 
     }
   })
   const pv = graph.projet.verif
+  // Les pièges d'environnement (node_modules absent, pub get pas fait) : seule la présence de ces chemins compte.
+  const sondesDe = async () => Object.fromEntries(await Promise.all(SONDES.map(async p => [p, await io.fs.exists(`${normalizePath(ref.racine)}/${p}`).catch(() => false)] as const)))
   // Confirmées par l'utilisateur, manifestes au même hash : rien à demander. Confirmées sans personne à qui demander (claude -p) :
   // needsConfirm redemande, et la question repart (sans personne, encore en observateur).
   if (pv && !needsConfirm(pv, hashes)) {
+    // Détection plus vieille que DETECTION (v3.17) : seules des commandes nouvelles (Deno) font reposer la question ; sinon la version est notée.
+    const depuis = pv.detection ?? 1
+    if (depuis < DETECTION) {
+      const found = detectCommands({ stack: graph.projet.stack, files, read: readMap, sondes: await sondesDe(), crap: cx.opts.crap })
+      const nouvelles = nouvellesCommandes(found.commandes, pv.commandes, depuis)
+      if (nouvelles.length) return confirmCommands(cx, g, ordonne([...pv.commandes, ...nouvelles]), [...new Set([...pv.pieges, ...found.pieges])], hashes, { nouvelles })
+      await cx.saveVerif(g.ref, v => ({ ...(v ?? pv), detection: DETECTION, manifestes: hashes }))
+    }
     if (!pv.commandes.length) g.mode = 'off'
     await setView(cx, g, { mode: g.mode, etat: g.mode === 'off' ? 'off' : 'attente' })
     await persistVerif(cx, g)
     startBase(cx, g)
     return undefined
   }
-  // Les pièges d'environnement (node_modules absent, pub get pas fait) : seule la présence de ces chemins compte.
-  const sondes = Object.fromEntries(await Promise.all(SONDES.map(async p => [p, await io.fs.exists(`${normalizePath(ref.racine)}/${p}`).catch(() => false)] as const)))
-  const found = detectCommands({ stack: graph.projet.stack, files, read: readMap, sondes, crap: cx.opts.crap })
+  const found = detectCommands({ stack: graph.projet.stack, files, read: readMap, sondes: await sondesDe(), crap: cx.opts.crap })
   // Flutter du poste différent de celui de .fvm : un piège affiché avec la question (§6.5).
   const fvm = fvmVersion(readMap)
   if (fvm) {
@@ -323,10 +339,25 @@ export async function startVerif(cx: PorteCx, flowId: string): Promise<string | 
  * vérification (ce flow seulement ; aussi sur Échap). Un texte libre vaut Ajuster, avec ce que l'utilisateur a écrit.
  * Rend la note pour l'orchestrateur, ou rien.
  */
-async function confirmCommands(cx: PorteCx, g: Gate, commandes: VerifCommande[], pieges: string[], hashes: Record<string, string>): Promise<string | undefined> {
+async function confirmCommands(
+  cx: PorteCx,
+  g: Gate,
+  commandes: VerifCommande[],
+  pieges: string[],
+  hashes: Record<string, string>,
+  redetection?: { nouvelles: VerifCommande[] },
+): Promise<string | undefined> {
   await setView(cx, g, { etat: 'a-confirmer' })
-  const { answer, how } = await askGate(cx, g, commandsQuestion(g.ref.nom, commandes, pieges), CONFIRM, { headless: 'Utiliser', dismissed: 'Pas de vérification' }, 'Confirmer les commandes de vérification')
+  const question = commandsQuestion(g.ref.nom, commandes, pieges, redetection?.nouvelles.map(commandLabel))
+  const { answer, how } = await askGate(cx, g, question, CONFIRM, { headless: 'Utiliser', dismissed: 'Pas de vérification' }, 'Confirmer les commandes de vérification')
   if (cx.gate() !== g) return undefined
+  // Nouvelles commandes d'une détection plus récente, sans personne à qui demander : les commandes déjà confirmées restent, sans observateur.
+  if (redetection && how === 'headless') {
+    await setView(cx, g, { mode: g.mode, etat: 'attente' })
+    await persistVerif(cx, g)
+    startBase(cx, g)
+    return undefined
+  }
   if (answer === 'Utiliser') {
     if (how === 'headless') g.mode = 'observer'
     g.proposees = undefined
@@ -338,6 +369,8 @@ async function confirmCommands(cx: PorteCx, g: Gate, commandes: VerifCommande[],
       instables: v?.instables ?? [],
       pieges,
       bases: v?.bases ?? [],
+      detection: DETECTION,
+      ...(v?.mobile ? { mobile: v.mobile } : {}),
     }))
     await setView(cx, g, { mode: g.mode, etat: 'attente' })
     await persistVerif(cx, g)
@@ -592,7 +625,16 @@ async function runGlobalGate(cx: PorteCx, g: Gate): Promise<VerifResultat | unde
     }
     if (how === 'headless') g.mode = 'observer'
     const le = new Date(await cx.now()).toISOString()
-    await cx.saveVerif(g.ref, v => ({ commandes: p.commandes, manifestes: p.hashes, confirme: { le, par: how === 'headless' ? 'headless' : 'utilisateur' }, instables: v?.instables ?? [], pieges: p.pieges, bases: v?.bases ?? [] }))
+    await cx.saveVerif(g.ref, v => ({
+      commandes: p.commandes,
+      manifestes: p.hashes,
+      confirme: { le, par: how === 'headless' ? 'headless' : 'utilisateur' },
+      instables: v?.instables ?? [],
+      pieges: p.pieges,
+      bases: v?.bases ?? [],
+      detection: DETECTION,
+      ...(v?.mobile ? { mobile: v.mobile } : {}),
+    }))
     await setView(cx, g, { mode: g.mode })
     await persistVerif(cx, g)
   }
@@ -1291,7 +1333,7 @@ function commandOf(raw: unknown, known: VerifCommande[]): VerifCommande | string
   const id = text(o.id)
   const outils: VerifOutil[] = ['lint', 'typage', 'tests', 'format', 'generation', 'qualite']
   const portees: VerifPortee[] = ['fichiers', 'lies', 'projet']
-  const formats: VerifFormat[] = ['eslint-json', 'tsc', 'vitest-json', 'jest-json', 'biome', 'dart-machine', 'flutter-json', 'texte', 'bun-test', 'crap']
+  const formats: VerifFormat[] = ['eslint-json', 'tsc', 'vitest-json', 'jest-json', 'biome', 'dart-machine', 'flutter-json', 'texte', 'bun-test', 'deno', 'crap']
   const argv = Array.isArray(o.argv) ? o.argv.filter((x): x is string => typeof x === 'string' && x.length > 0) : []
   if (!id) return 'une commande sans « id »'
   if (!outils.includes(text(o.outil) as VerifOutil)) return `« ${id} » : outil doit être lint, typage, tests, format, generation ou qualite`

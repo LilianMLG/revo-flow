@@ -452,8 +452,15 @@ function argvDe(c: unknown): string[] {
   return Array.isArray(a) ? a.filter((x): x is string => typeof x === 'string') : []
 }
 
-/** Une variante est-elle permise ? Pas pour un format ni une génération ; une liste nue (sans outil) : oui. */
+/** Les programmes qui lancent un conteneur : leurs « variantes » lanceraient n'importe quelle image ou commande (v3.17, Deno par Docker). */
+const CONTENEURS = new Set(['docker', 'podman', 'nerdctl'])
+
+/**
+ * Une variante est-elle permise ? Pas pour un format ni une génération, ni pour une commande de conteneur (docker run : la règle
+ * dockerDeno s'en charge) ; une liste nue (sans outil) : oui.
+ */
 function variable(c: unknown): boolean {
+  if (CONTENEURS.has(nomProgramme(argvDe(c)[0]))) return false
   return Array.isArray(c) || OUTILS_VARIANTES.has(String((c as { outil?: unknown } | null)?.outil))
 }
 
@@ -586,6 +593,14 @@ export function verifierBashAllowed(command: string, confirmees: readonly Confir
   }
 }
 
+/**
+ * Une commande confirmée telle que le vérificateur la tape (v3.17) : le jeton {racine} de la porte (source du montage Docker de Deno)
+ * devient $PWD, et le mot qui le porte est mis entre guillemets (un chemin à espaces ne se coupe pas).
+ */
+export function commandeAffichee(argv: readonly string[]): string {
+  return argv.map(t => (t.includes('{racine}') ? `"${t.split('{racine}').join('$PWD')}"` : t)).join(' ')
+}
+
 /** La commande à donner au vérificateur pour travailler dans le worktree du flow, avec un exemple. */
 export const cdWorktree = (worktree: string, commande = '<commande>') => `cd "${worktree}" && ${commande}`
 
@@ -597,7 +612,7 @@ export function refusVerificateur(confirmees: readonly Confirmee[], worktree?: s
   const cmds = tableau(confirmees)
     .map(argvDe)
     .filter(a => a.length > 0)
-    .map(a => `- ${a.join(' ')}`)
+    .map(a => `- ${commandeAffichee(a)}`)
   return [
     'revo-flow : commande refusée, le vérificateur est en lecture seule.',
     ...(cmds.length
@@ -850,7 +865,7 @@ export function verifierTask(
   const aArchi = typeof archi === 'string' && archi.trim() !== ''
   const ids = [...criteres.map(c => c.id), ...(aArchi ? ['ARCHI'] : [])].join(', ')
   const wt = typeof worktree === 'string' && worktree.trim() !== '' ? worktree.trim() : undefined
-  const exemple = cmds[0] ? cmds[0].argv.join(' ').replace(/\s*\{fichiers\}/, '') : 'git diff --stat'
+  const exemple = cmds[0] ? commandeAffichee(cmds[0].argv).replace(/\s*\{fichiers\}/, '') : 'git diff --stat'
   return [
     '# Vérification du flow',
     '',
@@ -872,7 +887,7 @@ export function verifierTask(
     ...(cmds.length
       ? [
           `Commandes confirmées, à lancer telles quelles depuis ${wt ? 'le worktree du flow (cd ci-dessus)' : 'la racine du projet'} (« {fichiers} » = un ou plusieurs chemins) :`,
-          ...cmds.map(c => `- ${c.argv.join(' ')} (${c.outil}, portée ${c.portee})`),
+          ...cmds.map(c => `- ${commandeAffichee(c.argv)} (${c.outil}, portée ${c.portee})`),
         ]
       : ['Aucune commande confirmée : seules les lectures sont permises ; un critère qui demande une exécution est non vérifiable.']),
     ...(triches.length

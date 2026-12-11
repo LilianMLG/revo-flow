@@ -116,7 +116,7 @@ import { COFFRE_TOOL, coffreActif, coffreOptions } from './coffre'
 import type { CoffreOptions } from '../types/coffre'
 import { doctorText, isCodeMode, manifestsOf, pluginVersion, versionText, type DoctorInput } from './doctor'
 import { faitErreur, noteErreur, erreursDoctor, readErreurs, type Avale, type ErreurAvalee } from './erreurs'
-import { MANIFESTES, SONDES, detectCommands, flutterVersionTrap, fvmVersion, manifestPaths, needsConfirm, withoutCrap } from './verif/detect'
+import { MANIFESTES, SONDES, WORKFLOWS, detectCommands, flutterVersionTrap, fvmVersion, manifestPaths, needsConfirm, withoutCrap, workflowsDe } from './verif/detect'
 import { TESTER_BRIEF, VERIFIER_PROMPT, refusVerificateur, verifierBashAllowed } from './verif/garde'
 import { withShell } from './verif/scope'
 import { DEVTOOLS_MCP_PAQUET, isScreenshotCall, isWebTool, webToolDenial } from './verif/web'
@@ -2032,7 +2032,9 @@ async function doctorCommand($: $): Promise<string> {
   const io = ioOf($)
   const graph = cacheEtat.graphCache.get(ref.cle)?.graph ?? (await loadGraph(io, ref).catch(avale('cache.graphe', null))) ?? (await buildMechanical(io, ref).catch(avale('cache.construction', null)))
   if (!graph) return rendre({ ...common, nom: ref.nom, manifestes: [], commandes: [], confirmation: 'a-confirmer', stats: null, journal: 0, pieges: [] })
-  const files = Object.keys(graph.fichiers)
+  // Les workflows GitHub (dossier caché, absent du graphe) : listés sur le disque, comme à la porte (v3.17).
+  const workflows = workflowsDe(await $.fs.list(`${normalizePath(ref.racine)}/${WORKFLOWS}`).then(l => l.map(e => e.name), () => []))
+  const files = [...new Set([...Object.keys(graph.fichiers), ...workflows])]
   const paths = [...new Set([...MANIFESTES, ...manifestPaths(files)])]
   const texts = await Promise.all(paths.map(p => io.fs.read(`${normalizePath(ref.racine)}/${p}`).then(t => (typeof t === 'string' ? t : undefined), () => undefined)))
   const readMap: Record<string, string | undefined> = Object.fromEntries(paths.map((p, i) => [p, texts[i]]))
