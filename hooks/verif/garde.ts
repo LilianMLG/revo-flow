@@ -445,28 +445,72 @@ function motsPermis(m: string[] | undefined, listes: readonly unknown[], racine?
   return listes.some(a => estConfirmee(m, argvDe(a)) || estConfirmee(sans, argvDe(a)) || estVariante(sans, a, racine)) || estLecture(m)
 }
 
+/** Une commande permise sans changer de dossier : confirmée donnée exactement, ou sans enchaînement et permise mot à mot. */
+function permise(c: string, listes: readonly unknown[], racine?: string): boolean {
+  return exacte(c, listes) || (!SHELL_INTERDIT.test(c) && motsPermis(mots(c), listes, racine))
+}
+
+// ── Dossier du flow (v3.16.1) ────────────────────────────────────────────
+
+/** Le chemin p résolu depuis base (« . » et « .. » appliqués), en barres obliques ; undefined avec « ~ », sans base pour un relatif, ou au-dessus de la racine du disque. */
+function resolu(p: string, base?: string): string | undefined {
+  const s = chemin(p)
+  if (!s || s.startsWith('~')) return undefined
+  const absolu = ABSOLU.test(s)
+  if (!absolu && !chemin(base)) return undefined
+  const out: string[] = []
+  for (const [i, x] of (absolu ? s : `${chemin(base)}/${s}`).split('/').entries()) {
+    if (x === '.' || (x === '' && i > 0)) continue
+    if (x !== '..') out.push(x)
+    else if (out.length > 1) out.pop()
+    else return undefined
+  }
+  return out.join('/')
+}
+
+/** « cd <dossier> && <reste> » : le dossier (un seul mot, guillemets retirés) et le reste ; undefined pour toute autre forme. */
+function cdEt(c: string): { dossier: string; reste: string } | undefined {
+  const i = c.indexOf('&&')
+  const tete = i < 0 ? '' : c.slice(0, i)
+  const m = !tete || SHELL_INTERDIT.test(tete) ? undefined : mots(tete)
+  return m?.length === 2 && m[0] === 'cd' ? { dossier: m[1]!, reste: c.slice(i + 2).trim() } : undefined
+}
+
+/** Le dossier où « cd » mène, s'il est le worktree du flow ou la racine (un relatif se lit depuis la racine) ; undefined sinon. */
+function dossierDuFlow(dossier: string, racine?: string, worktree?: string): string | undefined {
+  const cible = cle(resolu(dossier, racine))
+  return cible ? [worktree, racine].find(d => !!d && cle(d) === cible) : undefined
+}
+
 /**
  * Le vérificateur peut-il lancer command (§8, lecture seule) ? Oui pour une commande confirmée donnée exactement (argv joint par des
  * espaces, ou mot à mot avec « {fichiers} » remplacé ; le préfixe Windows « cmd /c » est toléré), pour une variante ciblée d'une
  * commande de lint, de typage ou de tests (v3.14 : estVariante ; racine : la racine du dépôt, pour les chemins absolus), et pour les
- * lectures de LECTEURS. Tout enchaînement, redirection ou substitution est refusé. Ne lève jamais.
+ * lectures de LECTEURS. Tout enchaînement, redirection ou substitution est refusé, sauf un seul (v3.16.1) : « cd <dossier> && <commande> »,
+ * quand dossier est exactement le worktree du flow adopté par la porte (worktree) ou la racine, et que la commande est permise depuis ce
+ * dossier (pas de second cd). Sans lui, flutter, npm et les autres testeraient le code de la racine, pas celui du flow. Ne lève jamais.
  */
-export function verifierBashAllowed(command: string, confirmees: readonly Confirmee[], racine?: string): boolean {
+export function verifierBashAllowed(command: string, confirmees: readonly Confirmee[], racine?: string, worktree?: string): boolean {
   try {
     const c = typeof command === 'string' ? command.trim() : ''
     const listes = tableau(confirmees)
-    if (exacte(c, listes)) return true
-    return !SHELL_INTERDIT.test(c) && motsPermis(mots(c), listes, racine)
+    if (permise(c, listes, racine)) return true
+    const cd = cdEt(c)
+    const dossier = cd && dossierDuFlow(cd.dossier, racine, worktree)
+    return !!dossier && permise(cd.reste, listes, dossier)
   } catch {
     return false
   }
 }
 
+/** La commande à donner au vérificateur pour travailler dans le worktree du flow, avec un exemple. */
+export const cdWorktree = (worktree: string, commande = '<commande>') => `cd "${worktree}" && ${commande}`
+
 /**
- * Le refus du Bash du vérificateur (v3.14) : les commandes confirmées du flow, ce qu'est une variante ciblée, les lectures. Court :
- * il revient à chaque refus.
+ * Le refus du Bash du vérificateur (v3.14) : les commandes confirmées du flow, ce qu'est une variante ciblée, les lectures ; avec un
+ * worktree du flow (v3.16.1), la forme « cd … && ». Court : il revient à chaque refus.
  */
-export function refusVerificateur(confirmees: readonly Confirmee[]): string {
+export function refusVerificateur(confirmees: readonly Confirmee[], worktree?: string): string {
   const cmds = tableau(confirmees)
     .map(argvDe)
     .filter(a => a.length > 0)
@@ -478,6 +522,9 @@ export function refusVerificateur(confirmees: readonly Confirmee[]): string {
       : ['Aucune commande confirmée pour ce flow : seules les lectures passent.']),
     'Une variante ciblée d’une commande de lint, de typage ou de tests passe aussi : même programme et sous-commande, puis des chemins du dépôt et des options, sans option qui écrit (--fix, --write, -u, --update-goldens, -o, --watch, --coverage…).',
     'Lectures : git diff, show, log, status, blame, grep, rev-parse ; cat, ls, head, tail, grep, rg, find, jq, wc, diff, sort, sed -n, plutil -lint ; gh pr view, gh run view, gh api en GET. Sans ;, &&, |, <, > ni $( ).',
+    ...(worktree
+      ? [`Le flow est dans le worktree ${worktree} : lance-y les commandes avec ${cdWorktree(worktree)}, seul enchaînement permis (un seul cd, vers ce dossier exactement).`]
+      : []),
   ].join('\n')
 }
 
@@ -641,7 +688,7 @@ export const VERIFIER_PROMPT = [
   '1. Une preuve s’exécute, elle ne se déclare pas. Un « ok » exige une commande que TU as lancée pendant cette vérification et un extrait de sa sortie qui montre le critère tenu (le test nommé qui passe, la sortie attendue). Lire le code ne suffit jamais pour un « ok ». Ce que les agents affirment dans leurs réponses ne compte pas.',
   '2. « ko » : la commande et l’extrait qui montrent l’échec, ou le fichier et la ligne qui contredisent le critère, avec la raison.',
   '3. « non-verifiable » : aucune commande permise ne peut le montrer (serveur, émulateur, navigateur, service externe, donnée absente) — sauf si ta tâche t’ouvre la preuve web ou la preuve mobile : alors demande le serveur ou l’app et observe, voir « Preuve web » et « Preuve mobile » ; dis ce qui manquerait et ce que tu as pu vérifier à côté. Entre « ok » et « non-verifiable », dans le doute, choisis « non-verifiable » : ne devine jamais un « ok ».',
-  '4. Lecture seule : tu ne modifies, ne crées ni ne supprimes aucun fichier, et tu ne corriges rien. Bash est filtré : les commandes confirmées données dans ta tâche ; leurs variantes ciblées pour le lint, le typage et les tests (même programme et sous-commande, puis des chemins du dépôt et des options, sans option qui écrit : --fix, --write, -u, --update-goldens, -o, --watch) ; et les lectures git diff, git show, git log, git status, git grep, git rev-parse, cat, ls, head, tail, grep, rg, find, jq, wc, diff, sort, sed -n \'10,40p\', plutil -lint, gh pr view, gh run view, gh api en GET. Pas d’enchaînement (;, &&, |), pas de redirection (>, <), pas de $( ) ni de backticks. Une commande refusée : le refus liste ce qui passe ; prends une variante ou une autre lecture, ne cherche pas à contourner.',
+  '4. Lecture seule : tu ne modifies, ne crées ni ne supprimes aucun fichier, et tu ne corriges rien. Bash est filtré : les commandes confirmées données dans ta tâche ; leurs variantes ciblées pour le lint, le typage et les tests (même programme et sous-commande, puis des chemins du dépôt et des options, sans option qui écrit : --fix, --write, -u, --update-goldens, -o, --watch) ; et les lectures git diff, git show, git log, git status, git grep, git rev-parse, cat, ls, head, tail, grep, rg, find, jq, wc, diff, sort, sed -n \'10,40p\', plutil -lint, gh pr view, gh run view, gh api en GET. Pas d’enchaînement (;, &&, |), pas de redirection (>, <), pas de $( ) ni de backticks. Seule exception : quand ta tâche donne le worktree du flow, cd "<ce worktree>" && <commande permise>. Une commande refusée : le refus liste ce qui passe ; prends une variante ou une autre lecture, ne cherche pas à contourner.',
   '5. Triche : un test sauté (.skip, .only, xit), une assertion retirée, un @ts-ignore, un eslint-disable ou un as any ajouté pour faire passer, une config de lint ou de test assouplie : cite-le dans la preuve du critère concerné et juge « ko ».',
   '6. Méthode : lis le diff (git diff, git diff --stat), puis pour chaque critère trouve le test ou la sortie qui le couvre, lance la commande, lis la sortie, puis juge.',
   '',
@@ -705,12 +752,22 @@ const STAT_MAX = 60
  * et le paragraphe de la preuve à l'exécution (« Preuve web » de web.ts, verifierWebTask, ou « Preuve mobile » de mobile.ts,
  * verifierMobileTask, selon le projet), ajouté tel quel avant la consigne finale.
  */
-export function verifierTask(criteres: Critere[], diffStat: string, commandes: VerifCommande[], triches: Triche[] = [], web?: string, archi?: string): string {
+export function verifierTask(
+  criteres: Critere[],
+  diffStat: string,
+  commandes: VerifCommande[],
+  triches: Triche[] = [],
+  web?: string,
+  archi?: string,
+  worktree?: string,
+): string {
   const stat = (typeof diffStat === 'string' ? diffStat : '').split(/\r?\n/).filter(l => l.trim() !== '')
   const statLignes = stat.length > STAT_MAX ? [...stat.slice(0, STAT_MAX), `… et ${stat.length - STAT_MAX} autres lignes (git diff --stat)`] : stat
   const cmds = (Array.isArray(commandes) ? commandes : []).filter(c => Array.isArray(c?.argv) && c.argv.length > 0)
   const aArchi = typeof archi === 'string' && archi.trim() !== ''
   const ids = [...criteres.map(c => c.id), ...(aArchi ? ['ARCHI'] : [])].join(', ')
+  const wt = typeof worktree === 'string' && worktree.trim() !== '' ? worktree.trim() : undefined
+  const exemple = cmds[0] ? cmds[0].argv.join(' ').replace(/\s*\{fichiers\}/, '') : 'git diff --stat'
   return [
     '# Vérification du flow',
     '',
@@ -718,12 +775,20 @@ export function verifierTask(criteres: Critere[], diffStat: string, commandes: V
       ? ['Critères d’acceptation à juger :', ...criteres.map(c => `- ${c.id} : ${c.texte}`)]
       : ['Le plan n’a pas de critère d’acceptation : ta vérification porte sur l’architecture (étape ARCHI).']),
     '',
+    ...(wt
+      ? [
+          `Le flow a écrit dans le worktree ${wt}, pas dans la racine de ta session. Lance chaque commande depuis ce dossier, sous cette forme :`,
+          cdWorktree(wt, exemple),
+          `C’est le seul enchaînement permis, vers ce dossier exactement. Sans ce cd, les commandes testent le code de la racine, pas celui du flow. Pour git : git -C "${wt}" diff.`,
+          '',
+        ]
+      : []),
     'Fichiers du flow (git diff --stat) :',
     ...(statLignes.length ? statLignes : ['(aucun fichier modifié)']),
     '',
     ...(cmds.length
       ? [
-          'Commandes confirmées, à lancer telles quelles depuis la racine du projet (« {fichiers} » = un ou plusieurs chemins) :',
+          `Commandes confirmées, à lancer telles quelles depuis ${wt ? 'le worktree du flow (cd ci-dessus)' : 'la racine du projet'} (« {fichiers} » = un ou plusieurs chemins) :`,
           ...cmds.map(c => `- ${c.argv.join(' ')} (${c.outil}, portée ${c.portee})`),
         ]
       : ['Aucune commande confirmée : seules les lectures sont permises ; un critère qui demande une exécution est non vérifiable.']),

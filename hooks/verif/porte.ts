@@ -967,7 +967,7 @@ export async function verifierBrief(cx: PorteCx): Promise<string | undefined> {
   await adopteWorktree(cx, g)
   const stat = await diffStat(cx, g)
   const preuve = await preuveTask(cx, g.ref, await graphePreuve(cx, g))
-  return verifierTask(g.criteres, stat, withoutCrap(verifOf(cx, g)?.commandes ?? []), g.triches, preuve, await archiDuBrief(cx, g))
+  return verifierTask(g.criteres, stat, withoutCrap(verifOf(cx, g)?.commandes ?? []), g.triches, preuve, await archiDuBrief(cx, g), g.worktree)
 }
 
 /** Le diff --stat du flow depuis le commit de départ, là où la porte travaille. */
@@ -984,7 +984,7 @@ const archiDuBrief = async (cx: PorteCx, g: Gate) => (cx.opts.architecture && !g
  * pour juger tout le code de la branche ou de la PR ; sur la branche par défaut elle-même, le commit de départ du flow.
  */
 async function archiBase(cx: PorteCx, g: Gate): Promise<{ base: string; label: string }> {
-  const racine = g.ref.racine
+  const racine = racineDe(g)
   const head = (await cx.git(racine, ['rev-parse', 'HEAD'])).trim()
   const defaut = (await cx.git(racine, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])).trim()
   for (const ref of [...(defaut ? [defaut] : []), 'origin/main', 'origin/master', 'main', 'master', 'origin/develop', 'develop']) {
@@ -997,7 +997,7 @@ async function archiBase(cx: PorteCx, g: Gate): Promise<{ base: string; label: s
 
 /** Le paragraphe « Architecture » du vérificateur : base, fichiers de la branche, documents du projet, indices calculés. */
 async function archiBrief(cx: PorteCx, g: Gate): Promise<string> {
-  const racine = g.ref.racine
+  const racine = racineDe(g)
   const { base, label } = await archiBase(cx, g)
   const suivis = parseNameStatus(await cx.git(racine, ['diff', '--name-status', '-M', base, '--']))
   const nonSuivis = (await cx.git(racine, ['ls-files', '--others', '--exclude-standard'])).split(/\r?\n/).filter(Boolean)

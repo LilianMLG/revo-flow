@@ -125,10 +125,12 @@ function world(on: On, os: Os, voisins: string[]) {
     return { value: undefined } as never
   })
   const status: Record<string, string> = {}
+  const prompts: Record<string, string> = {}
   on('agent.list', () => ({ value: Object.entries(status).map(([id, st]) => ({ id, description: id, type: 'general-purpose', status: st })) }) as never)
   on('agent.spawn', (_$, e) => {
     const agentId = `a-${e.description.split(' ')[0]!.toLowerCase()}`
     status[agentId] = 'running'
+    prompts[agentId] = e.prompt
     return { model: e.model ?? 'inherit', agentId } as never
   })
   on('turn.start', () => ({ turnId: 't' }))
@@ -141,13 +143,34 @@ function world(on: On, os: Os, voisins: string[]) {
     disk[diskKey(`${w}/package.json`)] = PKG
     disk[diskKey(native(os, ...w.split(/[\\/]/).slice(-3), 'components', 'Basket.vue'))] = '<template />'
   }
-  return { clock, store, ctl, toasts, status, runs, disk, states }
+  return { clock, store, ctl, toasts, status, runs, disk, states, prompts }
 }
 
 type World = ReturnType<typeof world>
 
 const spawn = ($: Engine, description: string) =>
   $.agent.spawn({ prompt: `Mission de ${description}`, description, subagentType: 'general-purpose', provider: { kind: 'model' } } as never)
+
+/** /revo-flow, commandes confirmées, plan lancé ; « Front panier » écrit Basket.vue dans le dossier donné, le flow reste en cours. */
+async function ecritDans($: Engine, w: World, os: Os, dossier: string) {
+  await $.command.run({ command: 'revo-flow', args: 'ajoute un code promo dans le panier avec validation côté API' } as never)
+  await w.clock.advance(1)
+  await w.clock.settle()
+  w.ctl.answer = 'Lancer'
+  await $.tool.call({ tool: 'mcp__revo-flow__plan', ...PLAN } as never)
+  const front = (await spawn($, 'Front panier')).agentId!
+  await spawn($, 'API promo')
+  const file_path = native(os, ...dossier.split(/[\\/]/).slice(-3), 'components', 'Basket.vue')
+  await $.tool.call({ tool: 'Edit', file_path, agentId: front, tool_use_id: 'u0' } as never)
+}
+
+/** Un vérificateur lancé hors plan : son id et la tâche ajoutée à son prompt. */
+async function verificateur($: Engine, w: World) {
+  const v = (await $.agent.spawn({ prompt: 'Vérifie le flow', description: 'Vérificateur', subagentType: 'revo-flow:verifier', provider: { kind: 'model' } } as never)).agentId!
+  return { v, tache: w.prompts[v] ?? '' }
+}
+
+const bashDe = ($: Engine, command: string, agentId: string) => $.tool.call({ tool: 'Bash', command, agentId } as never)
 
 /** /revo-flow, commandes confirmées, plan lancé ; chaque agent écrit Basket.vue dans le dossier donné, puis tous finissent et le flow conclut. */
 async function flowDans($: Engine, w: World, os: Os, dossiers: string[]) {
@@ -208,6 +231,41 @@ for (const os of OSES) {
       const md = rapportOf(w)
       expect(md).not.toContain('Worktree')
       expect(md).not.toMatch(/"worktree"/)
+    })
+
+    test('vérificateur (v3.16.1) : sa tâche donne le worktree et la commande cd … && ; elle passe son filtre, un cd ailleurs non ; la revue d’architecture lit le worktree', async ($, on) => {
+      const w = world(on, os, [wtOf(os)])
+      await ecritDans($, w, os, wtOf(os))
+      const { v, tache } = await verificateur($, w)
+      expect(tache).toMatch(/Le flow a écrit dans le worktree .*ui-vel-1021, pas dans la racine de ta session\./)
+      expect(tache).toContain('depuis le worktree du flow (cd ci-dessus)')
+      const [, dossier, commande] = /^cd "(.+)" && (.+)$/m.exec(tache) ?? []
+      expect(bas(dossier ?? '')).toBe(bas(wtOf(os)))
+      // La commande donnée par la tâche passe le filtre du vérificateur, telle quelle.
+      const ok = await bashDe($, `cd "${dossier}" && ${commande}`, v)
+      expect(ok.deny).toBeUndefined()
+      expect((await bashDe($, `cd "${dossier}" && cat components/Basket.vue`, v)).deny).toBeUndefined()
+      // Un cd vers un autre dossier, ou une écriture derrière le cd : refusés, et le refus redonne la forme permise.
+      const ailleurs = await bashDe($, `cd "${wtOf(os, '1022')}" && ${commande}`, v)
+      expect(ailleurs.deny).toMatch(/^revo-flow : commande refusée, le vérificateur est en lecture seule\./)
+      expect(ailleurs.deny).toMatch(/Le flow est dans le worktree .*ui-vel-1021 : lance-y les commandes avec cd ".*ui-vel-1021" && <commande>/)
+      expect((await bashDe($, `cd "${dossier}" && rm -rf components`, v)).deny).toMatch(/lecture seule/)
+      // La revue d'architecture : merge-base et diff de la branche lus dans le worktree, plus à la racine.
+      const archi = w.runs.filter(r => r.argv.includes('merge-base') || r.argv.includes('--name-status'))
+      expect(archi.length).toBeGreaterThan(0)
+      expect(archi.every(r => bas(r.cwd ?? '') === bas(wtOf(os)))).toBe(true)
+    })
+
+    test('vérificateur sans worktree : tâche d’avant (depuis la racine), cd vers un worktree voisin refusé', { options: { architecture: false } }, async ($, on) => {
+      const w = world(on, os, [wtOf(os)])
+      await ecritDans($, w, os, rootOf(os))
+      const { v, tache } = await verificateur($, w)
+      expect(tache).toContain('depuis la racine du projet')
+      expect(tache).not.toContain('worktree')
+      const r = await bashDe($, `cd "${wtOf(os)}" && git diff`, v)
+      expect(r.deny).toMatch(/lecture seule/)
+      expect(r.deny).not.toContain('worktree')
+      expect((await bashDe($, 'git diff', v)).deny).toBeUndefined()
     })
 
     test('aucune écriture hors de la racine : git worktree list n’est jamais lancé', { options: { architecture: false } }, async ($, on) => {

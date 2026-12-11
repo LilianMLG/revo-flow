@@ -470,6 +470,96 @@ describe('verifierBashAllowed : lecteurs (v3.14)', () => {
   })
 })
 
+// ── Bash du vérificateur : le worktree du flow (v3.16.1) ─────────────────
+
+describe('verifierBashAllowed : cd vers le worktree du flow (v3.16.1)', () => {
+  const cmds = [
+    { argv: ['flutter', 'test', '--machine', '{fichiers}'], outil: 'tests' },
+    { argv: ['flutter', 'analyze', '--no-fatal-infos'], outil: 'lint' },
+    { argv: ['sh', '-c', 'npm run lint && npm test'], outil: 'lint' },
+  ]
+  const racine = '/Users/moi/Dev APP/router_app'
+  const wt = '/Users/moi/Dev APP/router_app-1065'
+  const ok = (c: string) => verifierBashAllowed(c, cmds, racine, wt)
+  const sans = (c: string) => verifierBashAllowed(c, cmds, racine)
+
+  test('cd vers le worktree, puis une commande permise depuis lui : permis (absolu, relatif, guillemets, barre finale)', () => {
+    for (const c of [
+      `cd "${wt}" && flutter test test/a_test.dart`,
+      `cd "${wt}" && flutter analyze`,
+      `cd "${wt}" && flutter test --machine --name "C1 : arrondit" test/a_test.dart`,
+      `cd "${wt}/" && flutter test "${wt}/test/a_test.dart"`,
+      `cd '${wt}' && git diff --stat`,
+      `cd "${wt}" && cat lib/a.dart`,
+      `cd "${wt}" && sh -c npm run lint && npm test`,
+      'cd ../router_app-1065 && flutter test test/a_test.dart',
+      'cd "./../router_app-1065" && flutter analyze',
+      `cd  "${wt}"   &&   flutter analyze`,
+    ])
+      expect([c, ok(c)]).toEqual([c, true])
+  })
+
+  test('cd vers la racine : permis, avec ou sans worktree', () => {
+    expect(ok(`cd "${racine}" && flutter analyze`)).toBe(true)
+    expect(sans(`cd "${racine}" && flutter analyze`)).toBe(true)
+  })
+
+  test('cd ailleurs, second enchaînement, commande non permise, autre forme : refusés', () => {
+    for (const c of [
+      'cd /tmp && flutter test test/a_test.dart',
+      `cd "${wt}-autre" && flutter analyze`,
+      `cd "${wt}/lib" && flutter analyze`,
+      'cd ../router_app-1066 && flutter analyze',
+      'cd ~/router_app-1065 && flutter analyze',
+      `cd "${wt}" && flutter test test/a_test.dart && rm -rf lib`,
+      `cd "${wt}" && flutter test test/a_test.dart; rm -rf lib`,
+      `cd "${wt}" && cd "${wt}" && flutter analyze`,
+      `cd "${wt}" && flutter test --update-goldens test/a_test.dart`,
+      `cd "${wt}" && flutter test "${racine}/test/a_test.dart"`,
+      `cd "${wt}" && rm -rf lib`,
+      `cd "${wt}" && flutter pub get`,
+      `cd "${wt}" && git checkout -- lib`,
+      `cd "${wt}" && cat a.dart | sh`,
+      `cd "${wt}" && cat a.dart > b.dart`,
+      `cd "${wt}" && cat $(echo a.dart)`,
+      `cd "${wt}" &&`,
+      `cd "${wt}"`,
+      `cd "${wt}" ; flutter analyze`,
+      `cd "${wt}" || flutter analyze`,
+      `cd -P "${wt}" && flutter analyze`,
+      `cd "${wt}" "x" && flutter analyze`,
+      `cd "${wt} && flutter analyze`,
+      `pushd "${wt}" && flutter analyze`,
+      `FOO=1 cd "${wt}" && flutter analyze`,
+      `cd $(echo ${wt}) && flutter analyze`,
+    ])
+      expect([c, ok(c)]).toEqual([c, false])
+  })
+
+  test('sans worktree adopté : cd vers un worktree voisin refusé, le reste comme avant', () => {
+    expect(sans(`cd "${wt}" && flutter analyze`)).toBe(false)
+    expect(sans('cd ../router_app-1065 && flutter analyze')).toBe(false)
+    expect(sans('flutter analyze')).toBe(true)
+    expect(sans('git diff')).toBe(true)
+  })
+
+  test('sans racine : cd relatif refusé, cd absolu vers le worktree permis ; entrées illisibles refusées', () => {
+    expect(verifierBashAllowed('cd ../router_app-1065 && flutter analyze', cmds, undefined, wt)).toBe(false)
+    expect(verifierBashAllowed(`cd "${wt}" && flutter analyze`, cmds, undefined, wt)).toBe(true)
+    expect(verifierBashAllowed(`cd "${wt}" && flutter analyze`, cmds, racine, '')).toBe(false)
+    expect(verifierBashAllowed(`cd "${wt}" && flutter analyze`, null as never, racine, wt)).toBe(false)
+    expect(verifierBashAllowed(`cd "${wt}" && git diff`, null as never, racine, wt)).toBe(true)
+  })
+
+  test('Windows : casse et barres obliques inverses ignorées', () => {
+    const r = 'C:\\Users\\Moi\\router_app'
+    const w = 'C:/Users/moi/router_app-1065'
+    expect(verifierBashAllowed('cd "C:\\Users\\moi\\Router_App-1065" && flutter analyze', cmds, r, w)).toBe(true)
+    expect(verifierBashAllowed('cd ..\\router_app-1065 && flutter test test\\a_test.dart', cmds, r, w)).toBe(true)
+    expect(verifierBashAllowed('cd "C:\\Users\\moi\\autre" && flutter analyze', cmds, r, w)).toBe(false)
+  })
+})
+
 describe('refusVerificateur (v3.14)', () => {
   test('liste les commandes confirmées, explique {fichiers} et la variante ciblée, rappelle les lectures', () => {
     const t = refusVerificateur([
@@ -488,6 +578,16 @@ describe('refusVerificateur (v3.14)', () => {
     expect(refusVerificateur([])).toMatch(/Aucune commande confirmée pour ce flow : seules les lectures passent\./)
     expect(refusVerificateur(null as never)).toMatch(/Aucune commande confirmée/)
     expect(refusVerificateur([[], { argv: 'x' } as never, ['npx', 'tsc', '--noEmit']])).toContain('- npx tsc --noEmit')
+  })
+
+  test('avec un worktree du flow (v3.16.1) : la forme cd … && est rappelée ; sans, rien', () => {
+    const wt = '/Users/moi/Dev APP/router_app-1065'
+    const t = refusVerificateur([['flutter', 'analyze']], wt)
+    expect(t.split('\n').at(-1)).toBe(
+      `Le flow est dans le worktree ${wt} : lance-y les commandes avec cd "${wt}" && <commande>, seul enchaînement permis (un seul cd, vers ce dossier exactement).`,
+    )
+    expect(refusVerificateur([['flutter', 'analyze']])).not.toContain('worktree')
+    expect(refusVerificateur([['flutter', 'analyze']], '')).not.toContain('worktree')
   })
 })
 
@@ -621,6 +721,32 @@ describe('VERIFIER_PROMPT et verifierTask', () => {
     expect(nue).toContain('Aucune commande confirmée')
     expect(nue).toContain('(aucun fichier modifié)')
     expect(nue).not.toContain('Triches')
+    expect(t).toContain('depuis la racine du projet')
+    expect(t).not.toContain('worktree')
+  })
+
+  test('worktree du flow (v3.16.1) : la tâche donne le dossier, la commande cd … && à lancer, et git -C', () => {
+    const wt = '/Users/moi/Dev APP/router_app-1065'
+    const cmds: VerifCommande[] = [
+      { id: 'lint', outil: 'lint', argv: ['flutter', 'analyze', '--no-fatal-infos'], portee: 'projet', format: 'dart-machine', source: 'ci' },
+      { id: 'tests', outil: 'tests', argv: ['flutter', 'test', '--machine', '{fichiers}'], portee: 'lies', format: 'flutter-json', source: 'ci' },
+    ]
+    const t = verifierTask(CRITERES, ' lib/a.dart | 2 +-', cmds, [], undefined, undefined, wt)
+    expect(t).toContain(`Le flow a écrit dans le worktree ${wt}, pas dans la racine de ta session.`)
+    expect(t).toContain(`\ncd "${wt}" && flutter analyze --no-fatal-infos\n`)
+    expect(t).toContain(`git -C "${wt}" diff`)
+    expect(t).toContain('Commandes confirmées, à lancer telles quelles depuis le worktree du flow (cd ci-dessus)')
+    expect(t).not.toContain('depuis la racine du projet')
+    // L'exemple de la première commande perd {fichiers} ; sans commande, git diff --stat.
+    expect(verifierTask(CRITERES, '', [cmds[1]!], [], undefined, undefined, wt)).toContain(`cd "${wt}" && flutter test --machine\n`)
+    expect(verifierTask(CRITERES, '', [], [], undefined, undefined, wt)).toContain(`cd "${wt}" && git diff --stat`)
+    // Les commandes de la tâche passent le filtre sous la forme donnée.
+    expect(verifierBashAllowed(`cd "${wt}" && flutter analyze --no-fatal-infos`, cmds, '/Users/moi/Dev APP/router_app', wt)).toBe(true)
+    expect(verifierTask(CRITERES, '', [], [], undefined, undefined, '  ')).not.toContain('worktree')
+  })
+
+  test('le prompt nomme la seule exception aux enchaînements : cd vers le worktree donné par la tâche', () => {
+    expect(VERIFIER_PROMPT).toContain('Seule exception : quand ta tâche donne le worktree du flow, cd "<ce worktree>" && <commande permise>.')
   })
 
   test('preuve web : section du prompt, exemple 4, règle 3 ouverte, "web" accepté dans le bloc json', () => {
