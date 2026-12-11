@@ -1,12 +1,12 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import type { ProjetVerif, VerifBase, VerifCommande, VerifErreur, VerifEtatCommande, VerifResultat } from '../../types/verif'
-import { MANIFESTES, PLUGIN_JSON, SONDES, argvText, commandLabel, commandsQuestion, detectCommands, flutterVersionTrap, fvmVersion, manifestPaths, modCommands, needsConfirm, withoutCrap } from '../../hooks/verif/detect'
+import { DETECTION, MANIFESTES, PLUGIN_JSON, SONDES, argvText, commandLabel, commandsQuestion, detectCommands, flutterVersionTrap, fvmVersion, manifestPaths, modCommands, needsConfirm, nouvellesCommandes, withoutCrap, workflowsDe } from '../../hooks/verif/detect'
 import { PAQUET_MS, dartTests, globMatch, hasGenAnnotation, paquetMax, parFichierOf, plan, relative, withShell } from '../../hooks/verif/scope'
 import { normalizeMessage, parseOutput, signatureKey, SORTIE_MESSAGE, toRoot } from '../../hooks/verif/parse'
 import { addBase, baseFor, classify } from '../../hooks/verif/base'
 import { criteresKoText, panneQuestion, panneText, pannesOf, reportText, summaryLine, vuePorte } from '../../hooks/verif/report'
-import { durationOf, fillSorties, glisse, projectArgv, purgeOutputs, refusPermission, runBase, runGate, timeoutFor, timeoutOf, type VerifIo } from '../../hooks/verif/runner'
+import { durationOf, fillRacine, fillSorties, glisse, projectArgv, purgeOutputs, refusPermission, runBase, runGate, timeoutFor, timeoutOf, type VerifIo } from '../../hooks/verif/runner'
 import { OSES, WINDOWS, native, type Os } from '../helpers/os'
 
 const json = (x: unknown) => JSON.stringify(x)
@@ -1303,3 +1303,224 @@ describe('refusPermission : le garde de Claude Code refuse la commande', () => {
     expect(refusPermission('spawn ENOENT', ['claude', 'plugin', 'test', '.'], 'windows')).toBeUndefined()
   })
 })
+
+// ── Deno (v3.17) : la CI de router_app lance deno par l'image Docker officielle ──
+
+/** Les lignes de la CI de router_app (.github/workflows/ci.yml), continuations « \ » comprises. */
+const CI_ROUTER = [
+  'jobs:',
+  '  deno:',
+  '    steps:',
+  '      - name: Tests Deno',
+  '        run: |',
+  '          docker run --rm -v "$PWD:/repo" -w /repo \\',
+  '            denoland/deno:2.9.6 \\',
+  '            test --allow-import --frozen supabase/functions/ tools/',
+  '          docker run --rm -v "$PWD:/repo" -w /repo \\',
+  '            denoland/deno:2.9.6 \\',
+  '            deno check --allow-import --frozen supabase/functions/ tools/',
+  '  flutter:',
+  '    steps:',
+  '      - run: flutter test --dart-define-from-file=env.test',
+].join('\n')
+const FLUTTER_DENO = { 'pubspec.yaml': ['name: router_app', 'dependencies:', '  flutter:', '    sdk: flutter'].join('\n'), '.github/workflows/ci.yml': CI_ROUTER }
+const FICHIERS_ROUTER = ['pubspec.yaml', 'lib/main.dart', 'test/router_test.dart', '.github/workflows/ci.yml', 'deno.json', 'supabase/functions/a/core.ts', 'tools/x.ts']
+
+describe('Deno : détection (v3.17)', () => {
+  test('router_app : docker run sur trois lignes → deno-check et deno-test, dépôt monté en lecture seule, déclencheur sur les dossiers de la CI', () => {
+    const { commandes, pieges } = detectCommands({ crap: false, stack: 'Flutter, Supabase', files: FICHIERS_ROUTER, read: FLUTTER_DENO, sondes: { 'env.test': true } })
+    expect(commandes.map(c => c.id)).toEqual(['dart-analyze', 'deno-check', 'flutter-test', 'deno-test'])
+    const decl = '{supabase/functions,tools}/**/*.{ts,tsx,js,jsx,mts,mjs,json,jsonc}'
+    const docker = ['docker', 'run', '--rm', '-v', '{racine}:/repo:ro', '-w', '/repo', '-e', 'NO_COLOR=1', 'denoland/deno:2.9.6', 'deno']
+    expect(byId(commandes, 'deno-test')).toEqual({
+      id: 'deno-test',
+      outil: 'tests',
+      argv: [...docker, 'test', '--allow-import', '--frozen', 'supabase/functions', 'tools'],
+      portee: 'projet',
+      format: 'deno',
+      declencheur: decl,
+      source: 'ci',
+      origine: '.github/workflows/ci.yml',
+    })
+    expect(byId(commandes, 'deno-check')).toMatchObject({ outil: 'typage', argv: [...docker, 'check', '--allow-import', '--frozen', 'supabase/functions', 'tools'], declencheur: decl, format: 'deno' })
+    expect(pieges).toContain('Deno tourne par Docker (denoland/deno:2.9.6), dépôt monté en lecture seule : Docker doit être lancé pendant la porte')
+    // Un .dart du flow ne relance pas deno ; un .ts d'une fonction Supabase, si, une fois pour tout le projet.
+    const test = byId(commandes, 'deno-test')!
+    expect(plan(test, { changed: ['lib/main.dart'], files: FICHIERS_ROUTER })).toEqual([])
+    expect(plan(test, { changed: ['supabase/functions/a/core.ts', 'tools/x.ts'], files: FICHIERS_ROUTER })).toEqual([{ id: 'deno-test', cwd: '', argv: test.argv, fichiers: [] }])
+    expect(plan(test, { changed: ['tools/x.ts'], files: FICHIERS_ROUTER })).toHaveLength(1)
+    expect(plan(test, { changed: ['supabase/migrations/1.sql'], files: FICHIERS_ROUTER })).toEqual([])
+  })
+
+  test('deno natif : options sûres gardées, écriture écartée ; fmt seulement avec --check, lint sans --fix, test sans --watch', () => {
+    const ci = (lignes: string[]) => detectCommands({ stack: '', files: ['.gitlab-ci.yml'], read: { '.gitlab-ci.yml': ['test:', '  script:', ...lignes.map(l => `    - ${l}`)].join('\n') } }).commandes
+    const cs = ci([
+      'deno fmt --check',
+      'deno lint',
+      'deno test -A --coverage=cov --allow-net=api.x.fr --frozen supabase/functions/a_test.ts',
+      'deno check --config deno.json --allow-write supabase/functions/',
+    ])
+    expect(cs.map(c => [c.id, c.outil, c.argv.join(' '), c.declencheur])).toEqual([
+      ['deno-fmt', 'format', 'deno fmt --check', '**/*.{ts,tsx,js,jsx,mts,mjs,json,jsonc}'],
+      ['deno-lint', 'lint', 'deno lint', '**/*.{ts,tsx,js,jsx,mts,mjs,json,jsonc}'],
+      ['deno-check', 'typage', 'deno check --config deno.json supabase/functions', 'supabase/functions/**/*.{ts,tsx,js,jsx,mts,mjs,json,jsonc}'],
+      ['deno-test', 'tests', 'deno test --allow-read --allow-env --allow-net --allow-sys --allow-import --frozen supabase/functions/a_test.ts', '**/*.{ts,tsx,js,jsx,mts,mjs,json,jsonc}'],
+    ])
+    // Sans -A : chaque droit qui n'écrit pas est gardé tel quel, --allow-write et --allow-run écartés.
+    expect(ci(['deno test --allow-net=api.x.fr --allow-write --allow-run=git --deny-env=X tools/'])[0]!.argv).toEqual(['deno', 'test', '--allow-net=api.x.fr', '--deny-env=X', 'tools'])
+    expect(ci(['deno fmt', 'deno lint --fix', 'deno test --watch', 'deno run main.ts', 'deno task test'])).toEqual([])
+    // Natif : aucun piège Docker.
+    expect(detectCommands({ stack: '', files: ['.gitlab-ci.yml'], read: { '.gitlab-ci.yml': 'x:\n  script:\n    - deno lint' } }).pieges).toEqual([])
+  })
+
+  test('docker run : seulement l’image officielle de Deno ; deno écrit après l’image ou non ; montage sans -v → dossier -w ; jamais rien d’autre', () => {
+    const ci = (l: string) => detectCommands({ stack: '', files: ['ci.yml'], read: { '.github/workflows/ci.yml': `jobs:\n  a:\n    steps:\n      - run: ${l}` }, sondes: {} }).commandes
+    expect(ci('docker run --rm postgres:16 test')).toEqual([])
+    expect(ci('docker run --rm -v "$PWD:/repo" -w /repo node:22 npx eslint .')).toEqual([])
+    expect(ci('docker compose run deno test')).toEqual([])
+    expect(ci('docker run --rm -v "$PWD:/app" -w /app denoland/deno:2.1.0 test /app/supabase/functions/')[0]!.argv).toEqual([
+      'docker', 'run', '--rm', '-v', '{racine}:/app:ro', '-w', '/app', '-e', 'NO_COLOR=1', 'denoland/deno:2.1.0', 'deno', 'test', 'supabase/functions',
+    ])
+    expect(ci('docker run --rm --volume=${PWD}:/src --workdir=/src docker.io/denoland/deno lint')[0]!.argv.slice(3, 10)).toEqual(['-v', '{racine}:/src:ro', '-w', '/src', '-e', 'NO_COLOR=1', 'docker.io/denoland/deno'])
+    expect(ci('docker run --rm denoland/deno:2.9.6 deno check main.ts')[0]!.argv.slice(3, 7)).toEqual(['-v', '{racine}:/repo:ro', '-w', '/repo'])
+    // Une commande deno qui écrit, même par Docker, n'est pas retenue ; un chemin hors du dépôt non plus.
+    expect(ci('docker run --rm -v "$PWD:/repo" -w /repo denoland/deno:2.9.6 fmt')).toEqual([])
+    expect(ci('docker run --rm -v "$PWD:/repo" -w /repo denoland/deno:2.9.6 test ../autre ~/x /etc')[0]!.argv.slice(-1)).toEqual(['test'])
+  })
+
+  test('libellés, question, argv lisible ; {racine} remplacé à l’exécution ; nouvellesCommandes', () => {
+    const { commandes, pieges } = detectCommands({ crap: false, stack: 'Flutter', files: FICHIERS_ROUTER, read: FLUTTER_DENO, sondes: { 'env.test': true } })
+    const test = byId(commandes, 'deno-test')!
+    expect(commandLabel(test)).toBe('deno test (Docker)')
+    expect(commandLabel({ ...test, argv: ['deno', 'lint'] })).toBe('deno lint')
+    expect(argvText(test.argv)).toBe('docker run --rm -v <racine>:/repo:ro -w /repo -e NO_COLOR=1 denoland/deno:2.9.6 deno test --allow-import --frozen supabase/functions tools')
+    const q = commandsQuestion('router_app', commandes, pieges, ['deno check (Docker)', 'deno test (Docker)'])
+    expect(q).toMatch(/^Nouveau depuis ta dernière confirmation : deno check \(Docker\), deno test \(Docker\)\.\n\nrevo-flow a trouvé ces vérifications pour router_app :/)
+    expect(q).toContain('deno test (Docker) (tout le projet, si un fichier {supabase/functions,tools}/**/*.{ts,tsx,js,jsx,mts,mjs,json,jsonc} change) : docker run --rm -v <racine>:/repo:ro')
+    expect(q).toContain('Docker doit être lancé pendant la porte')
+    expect(commandsQuestion('router_app', commandes, pieges)).toMatch(/^revo-flow a trouvé/)
+    expect(fillRacine({ racine: '/Users/l/Dev APP/router_app/' }, test.argv)[4]).toBe('/Users/l/Dev APP/router_app:/repo:ro')
+    expect(fillRacine({ racine: 'C:/Users/l/router_app' }, ['a', '{racine}:/repo:ro'])).toEqual(['a', 'C:/Users/l/router_app:/repo:ro'])
+    // La détection plus récente n'apporte que ce que le projet confirmé n'a pas.
+    expect(DETECTION).toBe(2)
+    const confirmees = commandes.filter(c => !c.id.startsWith('deno-'))
+    expect(nouvellesCommandes(commandes, confirmees, 1).map(c => c.id)).toEqual(['deno-check', 'deno-test'])
+    expect(nouvellesCommandes(commandes, commandes, 1)).toEqual([])
+    // Une commande retirée par l'utilisateur (Ajuster) ne revient pas ; un projet confirmé à la détection 2 n'a rien de nouveau.
+    expect(nouvellesCommandes(commandes, commandes.filter(c => c.id !== 'dart-analyze' && c.id !== 'deno-test'), 1).map(c => c.id)).toEqual(['deno-test'])
+    expect(nouvellesCommandes(commandes, confirmees, 2)).toEqual([])
+  })
+
+  test('workflows GitHub listés sur le disque ; confirmé avant la v3.17, leur seule apparition ne redemande rien', () => {
+    expect(workflowsDe(['ci.yml', 'deploy.yaml', 'LISEZMOI.md', 'old'])).toEqual(['.github/workflows/ci.yml', '.github/workflows/deploy.yaml'])
+    const avant = { 'pubspec.yaml': 'h1', 'lefthook.yml': 'h2' }
+    const v = (detection?: number): ProjetVerif => ({ commandes: [], manifestes: avant, confirme: { le: 'x', par: 'utilisateur' }, instables: [], pieges: [], bases: [], ...(detection ? { detection } : {}) })
+    const ajout = { ...avant, '.github/workflows/ci.yml': 'h3' }
+    expect(needsConfirm(v(), ajout)).toBe(false)
+    expect(needsConfirm(v(2), ajout)).toBe(true)
+    // Un autre manifeste ajouté, un manifeste changé ou retiré : la question revient, comme avant.
+    expect(needsConfirm(v(), { ...ajout, 'package.json': 'h4' })).toBe(true)
+    expect(needsConfirm(v(), { ...ajout, 'pubspec.yaml': 'h9' })).toBe(true)
+    expect(needsConfirm(v(), { 'pubspec.yaml': 'h1' })).toBe(true)
+    expect(needsConfirm({ ...v(), manifestes: ajout }, avant)).toBe(true)
+  })
+})
+
+for (const os of OSES) {
+  describe(`Deno : lecture des sorties (${os.nom})`, () => {
+    const { racine } = projet(os, 'router_app')
+    const docker = ['docker', 'run', '--rm', '-v', `${racine}:/repo:ro`, '-w', '/repo', '-e', 'NO_COLOR=1', 'denoland/deno:2.9.6', 'deno']
+    const ctx = (sous: string) => ({ outil: `deno-${sous}`, cwd: '', racine, argv: [...docker, sous] })
+    const nl = (...l: string[]) => l.join(os === WINDOWS ? '\r\n' : '\n')
+
+    test('deno test : un test rouge par ligne de FAILURES, détail pris dans ERRORS ; les tests verts ignorés', () => {
+      const stdout = nl(
+        'running 2 tests from ./supabase/functions/a/core_test.ts',
+        'C1 : additionne deux nombres ... \x1b[31mFAILED\x1b[0m (53ms)',
+        'C2 : ok ... ok (5ms)',
+        '',
+        ' ERRORS ',
+        '',
+        'C1 : additionne deux nombres => ./supabase/functions/a/core_test.ts:2:6',
+        'error: Error: attendu 4, obtenu 3',
+        '  throw new Error(`attendu 4, obtenu ${r}`);',
+        '        ^',
+        '    at file:///repo/supabase/functions/a/core_test.ts:3:30',
+        '',
+        ' FAILURES ',
+        '',
+        'C1 : additionne deux nombres => ./supabase/functions/a/core_test.ts:2:6',
+        '',
+        'FAILED | 1 passed | 1 failed (101ms)',
+        '',
+      )
+      const errs = parseOutput('deno', { exitCode: 1, stdout, stderr: 'error: Test failed\n' }, ctx('test'))
+      expect(errs).toEqual([
+        { outil: 'deno-test', fichier: 'supabase/functions/a/core_test.ts', code: 'echec', message: 'C1 : additionne deux nombres', detail: 'Error: attendu 4, obtenu 3' },
+      ])
+    })
+
+    test('deno check (et le contrôle de type de deno test) : code TS, message, fichier du conteneur ramené au dépôt', () => {
+      const stderr = nl(
+        'Check supabase/functions/a/core.ts',
+        'Check supabase/functions/a/core_test.ts',
+        "TS2322 [ERROR]: Type 'string' is not assignable to type 'number'.",
+        "  const n: number = 'x';",
+        '        ^',
+        '    at file:///repo/supabase/functions/a/core.ts:4:14',
+        '',
+        "TS2304 [ERROR]: Cannot find name 'inconnu'.",
+        '    at file:///repo/tools/mes%20outils/x.ts:1:1',
+        '',
+        'Found 2 errors.',
+        '',
+        'error: Type checking failed.',
+      )
+      expect(parseOutput('deno', { exitCode: 1, stdout: '', stderr }, ctx('check')).map(e => [e.fichier, e.code, e.message])).toEqual([
+        ['supabase/functions/a/core.ts', 'TS2322', "Type 'string' is not assignable to type 'number'."],
+        ['tools/mes outils/x.ts', 'TS2304', "Cannot find name 'inconnu'."],
+      ])
+    })
+
+    test('deno lint : la règle et son fichier ; deno fmt --check : chaque fichier à reformater', () => {
+      const lint = nl('error[no-unused-vars]: `unused` is never used', ' --> /repo/supabase/functions/a/lint.ts:1:7', '  | ', '1 | const unused = 1;', '', 'Found 1 problem', 'Checked 3 files')
+      expect(parseOutput('deno', { exitCode: 1, stdout: '', stderr: lint }, ctx('lint'))).toEqual([
+        { outil: 'deno-lint', fichier: 'supabase/functions/a/lint.ts', code: 'no-unused-vars', message: '`unused` is never used' },
+      ])
+      const fmt = nl('', 'from /repo/supabase/functions/a/core.ts:', '   1 | -export const a=1', '   1 | +export const a = 1;', '', 'error: Found 1 not formatted file in 3 files')
+      expect(parseOutput('deno', { exitCode: 1, stdout: '', stderr: fmt }, ctx('fmt'))).toEqual([
+        { outil: 'deno-fmt', fichier: 'supabase/functions/a/core.ts', code: 'format', message: 'formatage à refaire (deno fmt)' },
+      ])
+    })
+
+    test('vert : rien ; rouge sans erreur lisible (Docker arrêté, module introuvable) : la sortie non nulle ; deno natif : chemins relatifs', () => {
+      expect(parseOutput('deno', { exitCode: 0, stdout: 'ok | 18 passed | 0 failed (17s)\n', stderr: '' }, ctx('test'))).toEqual([])
+      const docker = parseOutput('deno', { exitCode: 125, stdout: '', stderr: 'docker: Cannot connect to the Docker daemon at unix:///var/run/docker.sock.\n' }, ctx('test'))
+      expect(docker).toHaveLength(1)
+      expect(docker[0]!.detail).toMatch(/Cannot connect to the Docker daemon/)
+      const natif = parseOutput('deno', { exitCode: 1, stdout: '', stderr: nl('error[prefer-const]: `a` is never reassigned', ' --> ' + [racine, 'tools', 'x.ts'].join(os.sep) + ':2:5') }, { outil: 'deno-lint', cwd: '', racine, argv: ['deno', 'lint'] })
+      expect(natif.map(e => e.fichier)).toEqual(['tools/x.ts'])
+    })
+  })
+
+  describe(`Deno : la porte (${os.nom})`, () => {
+    const { racine } = projet(os, 'router_app')
+    test('deno-test par Docker : {racine} devient le dossier de la porte, sans cmd /c, erreurs lues au format deno', async () => {
+      const { commandes } = detectCommands({ crap: false, stack: 'Flutter', files: FICHIERS_ROUTER, read: FLUTTER_DENO, sondes: { 'env.test': true } })
+      const test = byId(commandes, 'deno-test')!
+      const out = ['C1 : x => ./supabase/functions/a/core_test.ts:2:6', 'error: Error: non'].join('\n')
+      const { io, calls } = fakeIo(os, racine, () => ({ exitCode: 1, stdout: ` ERRORS \n\n${out}\n\n FAILURES \n\nC1 : x => ./supabase/functions/a/core_test.ts:2:6\n\nFAILED | 0 passed | 1 failed (1s)\n` }))
+      const { resultat } = await runGate(io, verifOf([test]), { changed: ['supabase/functions/a/core.ts'], files: FICHIERS_ROUTER, commit: 'c' })
+      // Le lancement, puis la relance unique des tests rouges (tout le projet : deno ne vise pas un fichier).
+      expect(calls).toHaveLength(2)
+      expect(calls[1]!.argv).toEqual(calls[0]!.argv)
+      expect(calls[0]!.argv.slice(0, 5)).toEqual(['docker', 'run', '--rm', '-v', `${racine.replace(/[\\/]+$/, '')}:/repo:ro`])
+      expect(calls[0]!.cwd).toBe(racine)
+      expect(resultat.erreurs.map(e => [e.fichier, e.message, e.detail])).toEqual([['supabase/functions/a/core_test.ts', 'C1 : x', 'Error: non']])
+      // Un flow qui ne touche que du Dart : deno ne tourne pas.
+      const rien = fakeIo(os, racine, () => ({ exitCode: 0 }))
+      await runGate(rien.io, verifOf([test]), { changed: ['lib/main.dart'], files: FICHIERS_ROUTER, commit: 'c' })
+      expect(rien.calls).toHaveLength(0)
+    })
+  })
+}

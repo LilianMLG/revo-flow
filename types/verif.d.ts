@@ -6,7 +6,7 @@ export type VerifOutil = 'lint' | 'typage' | 'tests' | 'format' | 'generation' |
 export type VerifPortee = 'fichiers' | 'lies' | 'projet'
 export type VerifSource = 'ci' | 'script' | 'deduit' | 'orchestrateur'
 /** bun-test : la sortie de `claude plugin test` (lignes « (fail) suite > nom » sous l'en-tête « fichier.test.ts: »). */
-export type VerifFormat = 'eslint-json' | 'tsc' | 'vitest-json' | 'jest-json' | 'biome' | 'dart-machine' | 'flutter-json' | 'texte' | 'bun-test' | 'crap'
+export type VerifFormat = 'eslint-json' | 'tsc' | 'vitest-json' | 'jest-json' | 'biome' | 'dart-machine' | 'flutter-json' | 'texte' | 'bun-test' | 'deno' | 'crap'
 /** Une commande de vérification. argv sans shell, '{fichiers}' remplacé par les fichiers de la portée (relatifs au cwd) ; le préfixe Windows est ajouté à l'exécution. */
 export type VerifCommande = {
   id: string
@@ -54,6 +54,8 @@ export type ProjetVerif = {
   bases: VerifBase[]
   /** Le dernier lancement de la preuve mobile (v3.15) : reproposé en un tap au flow suivant. */
   mobile?: MobileChoix
+  /** La version de la détection qui a trouvé ces commandes (DETECTION de detect.ts, v3.17) ; absente avant : 1. Plus vieille, la porte redétecte. */
+  detection?: number
 }
 /** Le lancement de la preuve mobile retenu par l'utilisateur (v3.15) : la configuration (« staging »), l'appareil (id, nom, plateforme), la date ISO. */
 export type MobileChoix = { config?: string; appareil: string; nom: string; plateforme?: 'android' | 'ios'; le: string }

@@ -226,7 +226,7 @@ export type VerifOutil = 'lint' | 'typage' | 'tests' | 'format' | 'generation' |
 export type VerifPortee = 'fichiers' | 'lies' | 'projet'
 export type VerifSource = 'ci' | 'script' | 'deduit' | 'orchestrateur'
 /** bun-test : la sortie de `claude plugin test` (lignes « (fail) suite > nom » sous l'en-tête « fichier.test.ts: »). */
-export type VerifFormat = 'eslint-json' | 'tsc' | 'vitest-json' | 'jest-json' | 'biome' | 'dart-machine' | 'flutter-json' | 'texte' | 'bun-test' | 'crap'
+export type VerifFormat = 'eslint-json' | 'tsc' | 'vitest-json' | 'jest-json' | 'biome' | 'dart-machine' | 'flutter-json' | 'texte' | 'bun-test' | 'deno' | 'crap'
 /** Une commande de vérification. argv sans shell, '{fichiers}' remplacé par les fichiers de la portée (relatifs au cwd) ; le préfixe Windows est ajouté à l'exécution. */
 export type VerifCommande = {
   id: string
@@ -262,6 +262,8 @@ export type ProjetVerif = {
   instables: string[]
   pieges: string[]
   bases: VerifBase[]
+  /** La version de la détection qui a trouvé ces commandes (v3.17) ; absente avant : 1. */
+  detection?: number
 }
 export type VerifEtatCommande = {
   id: string

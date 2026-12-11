@@ -365,6 +365,92 @@ function bunTest(out: Sortie, ctx: ParseCtx): Erreur[] {
   return res.length ? res : sortieNonNulle(out, ctx)
 }
 
+// ── Deno (v3.17) ─────────────────────────────────────────────────────────
+
+/** La destination du montage du dépôt dans le conteneur (-v source:/repo:ro → « /repo ») ; undefined hors Docker. */
+function montageDeno(argv: string[] | undefined): string | undefined {
+  const a = argv ?? []
+  for (const [i, t] of a.entries()) {
+    const v = t === '-v' || t === '--volume' ? a[i + 1] : t.startsWith('--volume=') ? t.slice('--volume='.length) : undefined
+    const m = v ? /:(\/[^:]*)(?::[a-z,]+)?$/.exec(v) : null
+    if (m) return m[1]!.replace(/\/+$/, '') || '/'
+  }
+  return undefined
+}
+
+/** Un chemin de la sortie de Deno (./a.ts, /repo/a.ts, file:///repo/a.ts) relatif à la racine : un chemin du conteneur sous le montage est le dépôt. */
+function cheminDeno(p0: string, ctx: ParseCtx, dest: string | undefined): string {
+  let p = p0.trim()
+  if (p.startsWith('file://')) {
+    try {
+      p = decodeURIComponent(p.slice(7))
+    } catch {
+      p = p.slice(7)
+    }
+  }
+  if (dest && dest !== '/' && p.startsWith(`${dest}/`)) return resolveDots(p.slice(dest.length + 1))
+  return toRoot(p, ctx)
+}
+
+const DENO_TEST = /^(.+?) => (\S+?):\d+:\d+$/
+const DENO_TS = /^(?:error: )?(TS\d+) \[ERROR\]: (.+)$/
+const DENO_LINT = /^error\[([\w-]+)\]: (.+)$/
+const DENO_OU = /^\s*(?:at|-->)\s+(\S+?):\d+:\d+$/
+const DENO_FMT = /^from (.+?):$/
+
+/**
+ * deno test, check, lint et fmt --check (Deno 2, Docker ou non) : un test rouge (section FAILURES, « nom => ./a_test.ts:2:6 », avec
+ * la ligne « error: » de la section ERRORS en détail), une erreur de typage (« TS2322 [ERROR]: message » puis « at file:///repo/a.ts:4:14 »),
+ * une règle de lint (« error[no-unused-vars]: message » puis « --> /repo/a.ts:1:7 »), un fichier à reformater (« from /repo/a.ts: »).
+ * Rien de cela et un code de sortie non nul (module introuvable, Docker absent) : sortieNonNulle.
+ */
+function deno(out: Sortie, ctx: ParseCtx): Erreur[] {
+  const all = [...lines(out.stdout), ...lines(out.stderr)].map(l => l.trimEnd())
+  const dest = montageDeno(ctx.argv)
+  const res: Erreur[] = []
+  const details = new Map<string, string>()
+  let section = ''
+  let enCours: { nom: string; detail?: boolean } | undefined
+  let attente: Erreur | undefined
+  for (const l of all) {
+    const titre = l.trim()
+    if (titre === 'ERRORS' || titre === 'FAILURES') {
+      section = titre
+      enCours = undefined
+      continue
+    }
+    if (/^(FAILED|ok) \| /.test(titre)) section = ''
+    const t = section ? DENO_TEST.exec(l) : null
+    if (t) {
+      if (section === 'ERRORS') enCours = { nom: t[1]! }
+      else res.push({ outil: ctx.outil, fichier: cheminDeno(t[2]!, ctx, dest), code: 'echec', message: t[1]!.slice(0, MAX_MESSAGE), ...(details.has(t[1]!) ? { detail: details.get(t[1]!)! } : {}) })
+      continue
+    }
+    if (section === 'ERRORS' && enCours && !enCours.detail && /^error: /.test(l)) {
+      details.set(enCours.nom, l.slice('error: '.length).slice(0, MAX_MESSAGE))
+      enCours.detail = true
+      continue
+    }
+    if (section) continue
+    const ts = DENO_TS.exec(l)
+    const lint = ts ? null : DENO_LINT.exec(l)
+    if (ts || lint) {
+      attente = { outil: ctx.outil, fichier: '', code: (ts ?? lint)![1]!, message: (ts ?? lint)![2]!.slice(0, MAX_MESSAGE) }
+      res.push(attente)
+      continue
+    }
+    const ou = attente ? DENO_OU.exec(l) : null
+    if (ou && attente) {
+      attente.fichier = cheminDeno(ou[1]!, ctx, dest)
+      attente = undefined
+      continue
+    }
+    const fmt = DENO_FMT.exec(l)
+    if (fmt) res.push({ outil: ctx.outil, fichier: cheminDeno(fmt[1]!, ctx, dest), code: 'format', message: 'formatage à refaire (deno fmt)' })
+  }
+  return res.length ? res : sortieNonNulle(out, ctx)
+}
+
 /** Les erreurs d'une sortie, chemins relatifs à la racine. Une sortie illisible (outil absent, config cassée) donne [] : c'est au runner d'en tirer l'état 'erreur'. */
 export function parseOutput(format: VerifFormat, out: Sortie, ctx: ParseCtx): Erreur[] {
   switch (format) {
@@ -383,6 +469,8 @@ export function parseOutput(format: VerifFormat, out: Sortie, ctx: ParseCtx): Er
       return flutterJson(out, ctx)
     case 'bun-test':
       return bunTest(out, ctx)
+    case 'deno':
+      return deno(out, ctx)
     default:
       return texte(out, ctx)
   }

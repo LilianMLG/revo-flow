@@ -13,6 +13,7 @@ import {
   rehash,
   testerDenial,
   unfreeze,
+  commandeAffichee,
   verifierBashAllowed,
   verifierTask,
 } from '../../hooks/verif/garde'
@@ -675,6 +676,44 @@ describe('verifierBashAllowed : Deno par Docker (v3.16.2)', () => {
     expect(VERIFIER_PROMPT).toContain('docker run --rm -v "$PWD:/repo:ro" -w /repo denoland/deno:<version> deno test|check|lint|fmt --check …, montage en lecture seule (:ro) et --rm obligatoires, deno écrit après l’image (sinon check échoue)')
     // La forme du prompt et du refus passe le filtre, version remplie.
     expect(ok('docker run --rm -v "$PWD:/repo:ro" -w /repo denoland/deno:2.9.6 deno test supabase/functions')).toBe(true)
+  })
+})
+
+describe('commandes Deno détectées par la porte (v3.17)', () => {
+  const racine = '/Users/moi/Dev APP/router_app'
+  const DENO: VerifCommande = {
+    id: 'deno-test',
+    outil: 'tests',
+    argv: ['docker', 'run', '--rm', '-v', '{racine}:/repo:ro', '-w', '/repo', '-e', 'NO_COLOR=1', 'denoland/deno:2.9.6', 'deno', 'test', '--allow-import', '--frozen', 'supabase/functions', 'tools'],
+    portee: 'projet',
+    format: 'deno',
+    source: 'ci',
+  }
+  const affichee = 'docker run --rm -v "$PWD:/repo:ro" -w /repo -e NO_COLOR=1 denoland/deno:2.9.6 deno test --allow-import --frozen supabase/functions tools'
+
+  test('le vérificateur la voit avec $PWD à la place de {racine}, et cette forme passe le filtre, à la racine comme dans le worktree', () => {
+    expect(commandeAffichee(DENO.argv)).toBe(affichee)
+    expect(commandeAffichee(['npx', 'tsc', '--noEmit'])).toBe('npx tsc --noEmit')
+    const tache = verifierTask([], '', [DENO])
+    expect(tache).toContain(`- ${affichee} (tests, portée projet)`)
+    expect(tache).not.toContain('{racine}')
+    expect(refusVerificateur([DENO])).toContain(`- ${affichee}`)
+    expect(verifierBashAllowed(affichee, [DENO], racine)).toBe(true)
+    const wt = '/Users/moi/Dev APP/router_app-wt'
+    expect(verifierTask([], '', [DENO], [], undefined, undefined, wt)).toContain(`cd "${wt}" && ${affichee}`)
+    expect(verifierBashAllowed(`cd "${wt}" && ${affichee}`, [DENO], racine, wt)).toBe(true)
+  })
+
+  test('une commande de conteneur confirmée n’ouvre aucune variante : autre image, montage en écriture, autre commande refusés', () => {
+    for (const c of [
+      'docker run --rm -v "$PWD:/repo" -w /repo -e NO_COLOR=1 denoland/deno:2.9.6 deno test supabase/functions',
+      'docker run --rm -v "$PWD:/repo:ro" -w /repo -e NO_COLOR=1 alpine:3 sh -c "rm -rf /repo"',
+      'docker run --rm -v "$PWD:/repo:ro" -w /repo -e NO_COLOR=1 denoland/deno:2.9.6 deno run -A x.ts',
+      'docker run --rm -v "$PWD:/repo:ro" -w /repo -e NO_COLOR=1 denoland/deno:2.9.6 deno test -A supabase/functions',
+    ])
+      expect([c, verifierBashAllowed(c, [DENO], racine)]).toEqual([c, false])
+    // Même règle pour podman : jamais de variante d'un lanceur de conteneur.
+    expect(verifierBashAllowed('podman run --rm alpine sh', [{ ...DENO, argv: ['podman', 'run', '--rm', 'alpine', 'true'] }], racine)).toBe(false)
   })
 })
 
