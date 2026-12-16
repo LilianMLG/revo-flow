@@ -43,7 +43,8 @@ function world(on: On, os: Os) {
   const clock = mock.clock(on, { now: NOW })
   const disk: Record<string, string> = { [diskKey(transcrit)]: ligneImage('/vieux.png', 'p-avant') }
   const lectures: { offset: number; length: number }[] = []
-  const ctl = { copieKo: false, infoKo: false }
+  const ctl = { copieKo: false, infoKo: false, claude: '2.1.349' }
+  const toasts: string[] = []
   const contextes: string[] = []
   on('prompt.submit', (_$, e) => {
     contextes.push((e.context ?? []).join('\n'))
@@ -93,7 +94,12 @@ function world(on: On, os: Os) {
     return { result: { questions, answers: { [questions[0]!.question]: 'Lancer' } } as never }
   })
   on('model.complete', () => ({ value: { isAnswered: false, reason: 'empty-reply', usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } }) as never)
-  for (const ev of ['ui.toast', 'ui.status', 'ui.invalidate', 'ui.close'] as const) on(ev, () => ({ value: undefined }) as never)
+  on('ui.toast', (_$, e) => {
+    toasts.push((e as unknown as { text: string }).text)
+    return { value: undefined } as never
+  })
+  on('session.version', () => ({ value: { version: ctl.claude, base: ctl.claude } }) as never)
+  for (const ev of ['ui.status', 'ui.invalidate', 'ui.close'] as const) on(ev, () => ({ value: undefined }) as never)
   on('ui.panes', () => ({ value: [] }) as never)
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   on('agent.list', () => ({ value: [] }) as never)
@@ -105,7 +111,7 @@ function world(on: On, os: Os) {
   const flow = () => states.flow as Flow
   /** Ce que Claude Code écrit après la commande : l'image en base64, puis son chemin. */
   const ecrit = (...lignes: string[]) => void (disk[diskKey(transcrit)] += lignes.join(''))
-  return { clock, disk, lectures, ctl, contextes, prompts, flow, ecrit, dossier }
+  return { clock, disk, lectures, ctl, contextes, prompts, toasts, flow, ecrit, dossier }
 }
 
 async function demande($: Engine, w: ReturnType<typeof world>) {
@@ -248,4 +254,19 @@ test('un message sans image pendant un flow part tel quel', async ($, on) => {
   w.contextes.length = 0
   await message($)
   expect(w.contextes).toEqual([''])
+})
+
+test('version de Claude Code : un toast par session au lancement si elle est trop ancienne, le flow part quand même', async ($, on) => {
+  const w = world(on, OSES[1]!)
+  w.ctl.claude = '2.1.346'
+  await demande($, w)
+  await demande($, w)
+  expect(w.toasts.filter(t => t.startsWith('revo-flow : Claude Code 2.1.346, 2.1.349 ou plus conseillée'))).toHaveLength(1)
+  expect(await plan($)).toContain('enregistré')
+})
+
+test('version de Claude Code : à jour, aucun toast', async ($, on) => {
+  const w = world(on, OSES[1]!)
+  await demande($, w)
+  expect(w.toasts.filter(t => t.includes('Claude Code'))).toEqual([])
 })

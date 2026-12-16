@@ -10,6 +10,8 @@ Mod Claude Code qui orchestre une demande avec une équipe de sous-agents, et mo
 
 ## Installation
 
+**Claude Code 2.1.349 ou plus est conseillé** (`claude update`). revo-flow se charge aussi sur les précédentes (essayé de 2.1.345 à 2.1.347), mais elles ont des défauts qui gênent un flow : avant 2.1.349, un sous-agent peut perdre une très longue consigne et ne peut pas arrêter les agents de fond qu'il a lancés ; avant 2.1.348, un commit lent dont le hook échoue peut effacer les modifications suivantes de Claude. Sur une version plus ancienne, un toast le rappelle une fois par session au lancement d'un flow, et `/revo-flow doctor` l'affiche (v3.18).
+
 Rien à télécharger : Claude Code récupère le dépôt tout seul depuis GitHub. Deux façons, au choix.
 
 **Depuis une session Claude Code en terminal :**
@@ -480,6 +482,7 @@ revo-flow/
 │   ├── hooks.json         désigne le module d'entrée
 │   ├── register.tsx       entrée : commande /revo-flow, outils plan, step, cache, verif, papercut et gout, suivi des agents
 │   ├── doctor.ts          /revo-flow doctor : ce que le mod a détecté et fera sur le projet
+│   ├── version-claude.ts  version de Claude Code conseillée (v3.18) : comparaison et conseil
 │   ├── rapport.ts         le rapport de flow en markdown
 │   ├── reprise.ts         reprise d'un flow après redémarrage : instantané, flow restauré, question
 │   ├── budget.ts          budget par flow : estimation, plafond, alerte et question
@@ -514,6 +517,7 @@ revo-flow/
 │   ├── plan.test.ts       plan ordonné : apres, fichiers, périmètre
 │   ├── budget.test.ts
 │   ├── doctor.test.ts
+│   ├── version-claude.test.ts
 │   ├── rapport.test.ts
 │   ├── papercut.test.ts   papercuts, trajectoire, consignes
 │   ├── bilan.test.ts      lecture des rapports (anciens et avec bloc), verdicts, score par version, /revo-flow bilan

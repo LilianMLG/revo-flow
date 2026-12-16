@@ -5,6 +5,7 @@ import type { AgentDef } from '../types/agents'
 import type { CacheStats } from '../types/cache'
 import type { CoffreDoctor, CoffreOptions } from '../types/coffre'
 import type { ProjetVerif, VerifCommande, VerifMode, VerifOutil } from '../types/verif'
+import { CLAUDE_CONSEILLE, conseilClaude } from './version-claude'
 import { CRAP_SEUIL } from './verif/crap'
 import { commandLabel } from './verif/detect'
 import { baseFor } from './verif/base'
@@ -60,6 +61,8 @@ export type DoctorInput = {
   livraison?: string
   /** Code Mode de Claude Code (expérimental) actif dans cette session ; absent = rubrique non affichée. */
   codeMode?: boolean
+  /** La version de Claude Code de la session (v3.18) ; absent = rubrique non affichée. */
+  claude?: string
   /** Les erreurs avalées par les `.catch` de revo-flow pendant la session, déjà écrites (erreursDoctor) ; absent ou vide = rien d'affiché. */
   erreurs?: string[]
   /** Le nombre total d'erreurs du journal, quand il dépasse les lignes montrées : « 10 sur 30 ». */
@@ -289,6 +292,10 @@ function mobileLines(m: MobileDispo): string[] {
   ]
 }
 
+/** La rubrique Claude Code (v3.18) : la version de la session, et le conseil si elle est trop ancienne. */
+const claudeLines = (version: string | undefined): string[] =>
+  version ? [ligne('Claude Code', conseilClaude(version) ?? `${version} (conseillée : ${CLAUDE_CONSEILLE} ou plus)`)] : []
+
 /**
  * La rubrique Code Mode : en Code Mode le modèle n'a qu'un outil, REPL, et tous ses appels (shell, fichiers, MCP) partent d'un script.
  * Essayé sur Claude Code 2.1.332 : les appels du script passent par les hooks du mod sous le nom habituel de l'outil (la garde anti-merge
@@ -332,6 +339,7 @@ export function doctorText(input: DoctorInput): string {
       'La porte de vérification ne fera rien : sans projet, revo-flow n\'a ni commande à détecter, ni base de référence, ni cache ; un flow se terminera « non vérifié ».',
       'Ouvrez Claude Code dans un dépôt git, puis relancez /revo-flow doctor.',
       // Code Mode tient à la session, pas au projet : il se dit ici aussi (sans projet, ni preuve web ni mobile à rappeler).
+      ...claudeLines(input.claude),
       ...codeModeLines({ codeMode: input.codeMode }),
       ...erreursLines(input.erreurs, input.erreursTotal),
     ].join('\n')
@@ -351,6 +359,7 @@ export function doctorText(input: DoctorInput): string {
   if (input.mobile?.app || (input.mobile && !input.web)) lignes.push(...mobileLines(input.mobile))
   else if (input.web) lignes.push(...webLines(input.web))
   if (input.livraison) lignes.push(ligne('Livraison', input.livraison))
+  lignes.push(...claudeLines(input.claude))
   lignes.push(...codeModeLines(input))
   if (input.pieges.length === 0) lignes.push(ligne('Pièges', 'aucun'))
   else input.pieges.forEach((p, i) => lignes.push(i === 0 ? ligne('Pièges', p) : suite(p)))

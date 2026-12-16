@@ -138,6 +138,7 @@ import { finCoffre, type CoffreNoteCx } from './flux/coffre-note-io'
 import { goutCommand, goutTool, startGout, type GoutCx } from './flux/gout-io'
 import { agentImages, imagesDeLaDemande, imagesDuMessage, repereDemande, type ImagesCx } from './flux/images-io'
 import { imagesPlan } from './images'
+import { conseilClaude } from './version-claude'
 import { bilanCommand, type BilanCx } from './flux/bilan-io'
 import { errText, relTo, text } from './util'
 
@@ -1186,6 +1187,23 @@ function porteCx($: $): PorteCx {
   }
 }
 
+/** La version de Claude Code (« 2.1.349 ») ; undefined si le moteur ne la donne pas. */
+async function versionClaude($: $): Promise<string | undefined> {
+  const v = await $.session.version().catch(() => undefined)
+  return v?.base ?? v?.version
+}
+
+/** Le conseil de version (v3.18) a-t-il déjà été donné ? Une fois par session. */
+let claudeConseille = false
+
+/** Au lancement d'un flow : un toast si Claude Code est plus ancien que la version conseillée ; le flow part quand même. */
+async function conseilleClaude($: $) {
+  if (claudeConseille) return
+  claudeConseille = true
+  const conseil = conseilClaude(await versionClaude($))
+  if (conseil) $.ui.toast(`revo-flow : Claude Code ${conseil}.`, { timeoutMs: 15_000 })
+}
+
 /** La version de revo-flow, lue dans .claude-plugin/plugin.json ; undefined si illisible. */
 async function lireVersion($: $): Promise<string | undefined> {
   const manifest = await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`).then(t => (typeof t === 'string' ? t : undefined), () => undefined)
@@ -2045,7 +2063,7 @@ async function doctorCommand($: $): Promise<string> {
   const coffre = { ...opts.coffre, etats: await coffreDoctor(fluxCx($)).catch(avale('doctor.coffre', [])) }
   // Le hook Stop sauté par un autre plugin (v3.10) : la rubrique Porte de fin.
   const stopSaute = readStopSaute(await $.store.get(STOP_SAUTE_KEY).catch(() => undefined))
-  const common = { mode: opts.verif, crap: opts.crap, cache: opts.cache, agentsActif: opts.agents, agents, codeMode, coffre, stopSaute }
+  const common = { mode: opts.verif, crap: opts.crap, cache: opts.cache, agentsActif: opts.agents, agents, codeMode, coffre, stopSaute, claude: await versionClaude($) }
   if (!ref) return rendre({ ...common, manifestes: [], commandes: [], confirmation: 'a-confirmer', stats: null, journal: 0, pieges: [] })
   const io = ioOf($)
   const graph = cacheEtat.graphCache.get(ref.cle)?.graph ?? (await loadGraph(io, ref).catch(avale('cache.graphe', null))) ?? (await buildMechanical(io, ref).catch(avale('cache.construction', null)))
@@ -2213,6 +2231,7 @@ export const register: Register = (on, options) => {
     const { project, branch } = await projectHeader($)
     claimed.clear()
     const repere = await repereDemande(imagesCx($))
+    await conseilleClaude($).catch(avale('claude.version'))
     await update($, flowA, () => ({
       ...repere,
       id: String(now),

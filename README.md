@@ -10,6 +10,8 @@ Full documentation is in French: [README.fr.md](README.fr.md).
 
 ## Installation
 
+**Claude Code 2.1.349 or later is recommended** (`claude update`). revo-flow also loads on earlier versions (tried on 2.1.345 to 2.1.347), but they have bugs that get in a flow's way: before 2.1.349, a sub-agent can lose a very long starting prompt and cannot stop the background agents it started; before 2.1.348, a slow commit whose hook fails can erase Claude's next edits. On an older version, a toast says so once per session when a flow starts, and `/revo-flow doctor` shows it (v3.18).
+
 Nothing to download: Claude Code fetches the repository from GitHub. Two ways, pick one.
 
 **From a Claude Code session in a terminal:**
@@ -117,6 +119,7 @@ Run it first on a new project. It is read-only: it shows what revo-flow detected
 - the `Web` line: dev server command and port for the web proof, where they come from, which browser tools are available, and whether `REVO_WEB_LOGIN` is set; on a mobile app, a `Mobile` line instead: framework, platforms and the devices seen (plugged-in phone, emulator, simulator);
 - the `Coffre` entry (v3.9): disabled without a vault; otherwise one line per vault (`Cerveau : 412 notes`, "not indexed yet" until the index is loaded, or "unreadable (reason)"), then `exclusions · write folder` (`écriture dans Cerveau/revo-flow/Flows`) or read-only; the vault is never read for it;
 - the `Porte de fin` line (v3.10): when another managed plugin skipped revo-flow's `classic.Stop` hook, how many times and when for the last one, and whether the fallback is active;
+- the `Claude Code` line (v3.18): the session's version, and what upgrading fixes when it is older than 2.1.349;
 - known pitfalls for this project.
 
 ## Commands
