@@ -139,6 +139,10 @@ export type Flow = {
   garde?: GardeDeclenchement[]
   /** Mode léger : un seul agent, 1 ou 2 fichiers déclarés, sans critère ; la porte suffit, sans revue d'architecture. */
   leger?: true
+  /** Où lire les images jointes à la demande (v3.18) : la transcription, à partir de cet octet, sous ce prompt ; effacé une fois lu. */
+  demande?: { chemin: string; octet: number; prompt: string }
+  /** Les images jointes par l'utilisateur (v3.18), par leur chemin, pour le prompt des agents ; absent sans image. */
+  images?: string[]
 }
 
 /** L'orchestrateur : le fil principal, sur le modèle de la session. */

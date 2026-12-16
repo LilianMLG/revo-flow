@@ -88,6 +88,16 @@ Chaque agent du plan peut porter deux champs facultatifs.
 - **`fichiers`** : les chemins ou motifs (relatifs à la racine, `dossier/` vaut `dossier/**`) que l'agent prévoit de modifier, 20 au plus par agent. Un fichier modifié hors de ce périmètre donne un toast et une section « Périmètre » dans le rapport ; sans `fichiers`, rien n'est contrôlé.
 - **Plan refusé** : sur un cycle d'`apres`, un nom inconnu, ou deux agents non ordonnés qui déclarent le même fichier. L'orchestrateur corrige et rappelle l'outil `plan`.
 
+### Images jointes (v3.18)
+
+Une capture ou une maquette collée avec ta demande n'était vue que par l'orchestrateur : les sous-agents n'en avaient que sa description. Ils reçoivent maintenant le chemin de chaque image dans leur prompt, et ouvrent celles qui concernent leur mission.
+
+- **Avec `/revo-flow <demande>`** : les images de la demande sont retrouvées à la pose du plan, et chaque agent du plan les reçoit, vérificateur compris.
+- **Pendant un flow** : une image envoyée dans un message est gardée pour les agents qui restent à lancer. L'orchestrateur reçoit aussi son chemin, pour le transmettre à un agent déjà au travail si elle le concerne.
+- **Où elles vont** : une copie dans le dossier de la session (`~/.claude/projects/<projet>/<session>/tool-results/`), là où Claude Code range déjà les siennes. Rien n'est écrit dans le dépôt, ni dans le rapport ou le coffre. Les 10 dernières images d'un flow sont gardées.
+- **Pourquoi pas le champ `attachments` de `UserPromptSubmit`** (Claude Code 2.1.348) : essayé sur 2.1.349, il est absent quand l'image accompagne une commande, donc `/revo-flow`, et un plugin géré peut sauter ce hook. revo-flow lit donc le chemin que Claude Code note dans la transcription pour la demande, et les octets de l'image (`prompt.submit`) pour les messages suivants.
+- Les PDF joints ne sont pas transmis ; une image citée par son chemin dans la demande reste à citer dans le prompt de l'agent, comme avant.
+
 ### Budget (v3.6)
 
 Un flow a un plafond de coût, posé à la validation du plan.
@@ -477,11 +487,13 @@ revo-flow/
 │   ├── papercut.ts        papercuts et trajectoire : fiche, fusion, rappel aux flows suivants, détection d'un agent bloqué, réponse bornée
 │   ├── bilan.ts           bilan des flows (v3.13) : bloc revo-flow:bilan, lecture des rapports, verdicts, échecs récurrents, score par version
 │   ├── gout.ts            goût de l'utilisateur (v3.13) : fiche d'un refus, fusion, brief de l'orchestrateur
+│   ├── images.ts          images jointes (v3.18) : lecture de leur chemin dans la transcription, bloc des agents
 │   ├── coffre.ts          coffre Obsidian (v3.9), module pur : réglages, lecture d'une note, index, recherche, brief, extrait par agent, lecture par parties
 │   ├── coffre-note.ts     note de flow du coffre : rendu, nom unique, liens, hub « Flows revo-flow », lecture de noter
 │   ├── secrets.ts         masque des secrets, appliqué à tout ce qui sort du coffre ou y entre
 │   ├── flux/              entrées-sorties (journal, livraison, papercuts, goût, bilan, reprise, coffre) à travers un contexte passé par register.tsx : jamais de `$` ici
 │   │   ├── coffre-io.ts       parcours borné du disque, index en mémoire, brief, extrait, outil coffre, toast unique
+│   │   ├── images-io.ts       images de la demande et des messages, copiées dans le dossier de la session
 │   │   └── coffre-note-io.ts  écriture de la note de flow et du hub après la porte
 │   ├── merge.ts           garde anti-merge : lecture de la commande shell, refus du merge et du push sur la branche par défaut
 │   ├── lib.ts             logique pure du flow : plan, tâches, progression, consignes, coûts
@@ -507,6 +519,7 @@ revo-flow/
 │   ├── bilan.test.ts      lecture des rapports (anciens et avec bloc), verdicts, score par version, /revo-flow bilan
 │   ├── gout.test.ts       goût : validation, fusion, brief, outil et commande gout
 │   ├── coffre*.test.ts    coffre Obsidian : coffre, coffre-note, coffre-flow, coffre-note-flow
+│   ├── images*.test.ts    images jointes : lecture, blocs, demande et messages pendant un flow
 │   ├── secrets.test.ts    masque des secrets
 │   ├── agents/            catalogue.test.ts
 │   ├── cache/             graph.test.ts, store.test.ts
