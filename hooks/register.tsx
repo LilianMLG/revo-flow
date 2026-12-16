@@ -136,6 +136,9 @@ import { offerResume, repriseConsignes, type RepriseCx } from './flux/reprise-io
 import { agentCoffre, coffreDoctor, coffreTool, creeCoffreEtat, horsTrajectoire, startCoffre, type CoffreAppel, type CoffreCx } from './flux/coffre-io'
 import { finCoffre, type CoffreNoteCx } from './flux/coffre-note-io'
 import { goutCommand, goutTool, startGout, type GoutCx } from './flux/gout-io'
+import { agentImages, imagesDeLaDemande, imagesDuMessage, repereDemande, type ImagesCx } from './flux/images-io'
+import { imagesPlan } from './images'
+import { conseilClaude } from './version-claude'
 import { bilanCommand, type BilanCx } from './flux/bilan-io'
 import { errText, relTo, text } from './util'
 
@@ -1184,6 +1187,23 @@ function porteCx($: $): PorteCx {
   }
 }
 
+/** La version de Claude Code (« 2.1.349 ») ; undefined si le moteur ne la donne pas. */
+async function versionClaude($: $): Promise<string | undefined> {
+  const v = await $.session.version().catch(() => undefined)
+  return v?.base ?? v?.version
+}
+
+/** Le conseil de version (v3.18) a-t-il déjà été donné ? Une fois par session. */
+let claudeConseille = false
+
+/** Au lancement d'un flow : un toast si Claude Code est plus ancien que la version conseillée ; le flow part quand même. */
+async function conseilleClaude($: $) {
+  if (claudeConseille) return
+  claudeConseille = true
+  const conseil = conseilClaude(await versionClaude($))
+  if (conseil) $.ui.toast(`revo-flow : Claude Code ${conseil}.`, { timeoutMs: 15_000 })
+}
+
 /** La version de revo-flow, lue dans .claude-plugin/plugin.json ; undefined si illisible. */
 async function lireVersion($: $): Promise<string | undefined> {
   const manifest = await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`).then(t => (typeof t === 'string' ? t : undefined), () => undefined)
@@ -1334,6 +1354,22 @@ async function noteRework($: $, input: Record<string, unknown>) {
 const isGelActive = () => !!gate && (gate.gel.length > 0 || testerAgents.size > 0)
 
 const GEL_ERROR = 'revo-flow : le contrôle des tests gelés a échoué ; modification refusée par prudence, réessaie.'
+
+/** Les accès des images jointes (flux/images-io.ts) au moteur et au flow. */
+function imagesCx($: $): ImagesCx {
+  return {
+    session: () => $.session.info(),
+    taille: async chemin => (await $.fs.stat(chemin)).size,
+    lis: (chemin, offset, length) => $.fs.read(chemin, { offset, length }),
+    existe: chemin => $.fs.exists(chemin),
+    copie: (de, vers) => $.fs.copy(de, vers),
+    ecris: (chemin, base64) => $.fs.write(chemin, { base64 }),
+    media: (id, offset) => $.prompt.media({ id, offset }),
+    flow: () => read($, flowA),
+    setFlow: change => setFlow($, change),
+    avale,
+  }
+}
 
 /** Les accès des garde-fous (flux/garde-io.ts) au moteur et à l'état de ce module ; le mode est celui de l'option au moment de l'appel. */
 function gardeCx($: $): GardeCx {
@@ -2027,7 +2063,7 @@ async function doctorCommand($: $): Promise<string> {
   const coffre = { ...opts.coffre, etats: await coffreDoctor(fluxCx($)).catch(avale('doctor.coffre', [])) }
   // Le hook Stop sauté par un autre plugin (v3.10) : la rubrique Porte de fin.
   const stopSaute = readStopSaute(await $.store.get(STOP_SAUTE_KEY).catch(() => undefined))
-  const common = { mode: opts.verif, crap: opts.crap, cache: opts.cache, agentsActif: opts.agents, agents, codeMode, coffre, stopSaute }
+  const common = { mode: opts.verif, crap: opts.crap, cache: opts.cache, agentsActif: opts.agents, agents, codeMode, coffre, stopSaute, claude: await versionClaude($) }
   if (!ref) return rendre({ ...common, manifestes: [], commandes: [], confirmation: 'a-confirmer', stats: null, journal: 0, pieges: [] })
   const io = ioOf($)
   const graph = cacheEtat.graphCache.get(ref.cle)?.graph ?? (await loadGraph(io, ref).catch(avale('cache.graphe', null))) ?? (await buildMechanical(io, ref).catch(avale('cache.construction', null)))
@@ -2194,7 +2230,10 @@ export const register: Register = (on, options) => {
     const now = await $.clock.now()
     const { project, branch } = await projectHeader($)
     claimed.clear()
+    const repere = await repereDemande(imagesCx($))
+    await conseilleClaude($).catch(avale('claude.version'))
     await update($, flowA, () => ({
+      ...repere,
       id: String(now),
       request: args,
       title: draftTitle(args),
@@ -2243,6 +2282,12 @@ export const register: Register = (on, options) => {
         ...(verifNote ? [verifNote] : []),
       ],
     }
+  })
+
+  // Des images envoyées pendant un flow (v3.18) : gardées pour les agents à venir, leur chemin donné à l'orchestrateur.
+  on('prompt.submit', async ($, e, next) => {
+    const context = await imagesDuMessage(imagesCx($), e.attachments).catch(avale('images.message', []))
+    return next(context.length ? { ...e, context: [...(e.context ?? []), ...context] } : e)
   })
 
   on('turn.start', async ($, e, next) => {
@@ -2457,7 +2502,7 @@ export const register: Register = (on, options) => {
       // Un vérificateur lancé hors plan : sa tâche (critères, diff, commandes) s'ajoute à son prompt et son Bash sera filtré.
       if (e.subagentType !== VERIFIER_TYPE) return next(e)
       const task = await verifierBrief(porteCx($)).catch(avale('porte.brief'))
-      const r = await next(task ? { ...e, prompt: `${e.prompt}\n\n${task}` } : e)
+      const r = await next(task ? { ...e, prompt: `${e.prompt}\n\n${task}${await agentImages(imagesCx($))}` } : e)
       if (r.deny === undefined && r.agentId) {
         verifierAgents.add(r.agentId)
         pendingVerifiers.add(r.agentId)
@@ -2484,7 +2529,9 @@ export const register: Register = (on, options) => {
     const papercuts = await agentPapercuts(fluxCx($))
     // Les notes du coffre que la mission cite (v3.9), après l'extrait du cache : '' sans coffre.
     const coffre = await agentCoffre(fluxCx($), a, e.prompt)
-    const prompt = `${e.prompt}\n\n${agentBrief(a, await agentCacheMode(fluxCx($)), others, isVerifOn, opts.crap, opts.papercuts)}${failedNote}${tester}${verifier ? `\n\n${verifier}` : ''}${extract ? `\n\n${extract.text}` : ''}${coffre}${papercuts ? `\n\n${papercuts}` : ''}`
+    // Les captures et maquettes jointes par l'utilisateur (v3.18), par leur chemin : '' sans image.
+    const images = await agentImages(imagesCx($))
+    const prompt = `${e.prompt}\n\n${agentBrief(a, await agentCacheMode(fluxCx($)), others, isVerifOn, opts.crap, opts.papercuts)}${failedNote}${tester}${verifier ? `\n\n${verifier}` : ''}${images}${extract ? `\n\n${extract.text}` : ''}${coffre}${papercuts ? `\n\n${papercuts}` : ''}`
     const r = await next({ ...e, prompt, ...spawnType(a) })
     if (r.deny !== undefined || !r.agentId) {
       claimed.delete(a.key)
@@ -2543,6 +2590,8 @@ export const register: Register = (on, options) => {
     if ('error' in typed) return { deny: `Plan refusé : ${typed.error}` }
     const { plan } = typed
     claimed.clear()
+    // Les images jointes à la demande (v3.18) : lues maintenant, la transcription les porte à coup sûr.
+    const nbImages = await imagesDeLaDemande(imagesCx($))
     // Le mode léger : un seul agent, 1 ou 2 fichiers déclarés, sans critère ; la porte suffit, sans revue d'architecture.
     const leger = opts.leger && opts.verif !== 'off' && estLeger(plan)
     // Les critères d'acceptation (lot 2) : à la porte (vérificateur, testeur) et au panneau.
@@ -2581,7 +2630,7 @@ export const register: Register = (on, options) => {
       }
       await setFlow($, f => ({ ...f, isApproved: true }))
     }
-    return { result: dispatchText(plan, leger) as never }
+    return { result: `${dispatchText(plan, leger)}${imagesPlan(nbImages)}` as never }
   }).catch(() => avale('hook.plan', { deny: 'revo-flow : le plan n’a pas pu être enregistré, réessaie.' })('plantage du hook, erreur non transmise'))
 
   // Le dialogue de validation du plan : le plan en markdown s'affiche en aperçu à côté de « Lancer » et « Annuler ».
