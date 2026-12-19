@@ -182,6 +182,10 @@ revo-flow makes no network request of its own and collects no usage data. Everyt
 
 The hosts these parts can reach are declared under `network.hosts` in `.claude-plugin/plugin.json`.
 
+## Other agents (Agent Plugins 1.1)
+
+The repository is also an [Agent Plugins 1.1](https://agent-plugins.org/specification) plugin (`plugin.json` and `hooks.json` at its root), for Codex, Antigravity, GitHub Copilot, Kiro and other compatible hosts. There, one portable `SessionStart` hook reminds the agent of the project's lint, type and test commands before it calls work done. The full flow stays in Claude Code. Details and the differences with Claude Code hooks: [docs/agent-plugins.md](docs/agent-plugins.md).
+
 ## More
 
 - [README.fr.md](README.fr.md): complete documentation (in French).

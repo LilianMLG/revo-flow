@@ -461,6 +461,12 @@ revo-flow ne fait aucune requête réseau lui-même et ne collecte aucune donné
 
 Les hôtes que ces parties peuvent joindre sont déclarés sous `network.hosts` dans `.claude-plugin/plugin.json`.
 
+## Autres agents (Agent Plugins 1.1)
+
+Depuis la 3.19, le dépôt est aussi un plugin [Agent Plugins 1.1](https://agent-plugins.org/specification) (`plugin.json` et `hooks.json` à la racine), pour Codex, Antigravity, GitHub Copilot, Kiro et les autres hôtes compatibles. Un seul hook portable y tourne : au démarrage de la session (`SessionStart`), il rappelle à l'agent les commandes de lint, de types et de tests du projet, à lancer avant de dire qu'un travail est fini. Projets reconnus : `package.json` (npm, pnpm, yarn, bun), Flutter, Rust, Go, Deno. Il lui faut Node ; projet inconnu ou erreur, il ne rend rien et la session démarre normalement.
+
+Le flow complet (plan, sous-agents, porte, PR) et les gardes restent dans Claude Code, qui ignore ces deux fichiers. Les écarts entre les hooks Agent Plugins et ceux de Claude Code sont dans [docs/agent-plugins.md](docs/agent-plugins.md).
+
 ## Développement
 
 ```
