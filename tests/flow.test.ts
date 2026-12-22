@@ -122,7 +122,7 @@ function world(on: On, os: Os = WINDOWS, store: Record<string, unknown> = {}) {
   // Les dossiers listés (fs.list), par clé diskKey : vides sauf ceux que le test remplit (agents installés).
   const lists: Record<string, { name: string; kind: string }[]> = {}
   on('fs.list', (_$, e) => (accessed.push(`list ${diskKey(e.path)}`), { value: lists[diskKey(e.path)] ?? [] }) as never)
-  on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('session.model', () => ({ value: 'claude-opus-5-6' }))
   on('session.usage', () => ({ value: { rateLimits: [], context: { window: 200000 } } }) as never)
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   // Ce que le mod écrit dans son état partagé, dernière valeur par clé (la suite de la chaîne le garde).
@@ -336,7 +336,7 @@ test('/revo-flow : le panneau attend le plan, puis plan, répartition et exécut
 
   // 1. La commande laisse le rôle d'orchestrateur en note cachée, puis envoie la demande telle quelle.
   const started = await launch($, w)
-  expect(started.text).toMatch(/Opus 5\.5 lit la demande/)
+  expect(started.text).toMatch(/Opus 5\.6 lit la demande/)
   expect((started.context ?? []).join('\n')).toMatch(/tu es l'orchestrateur[\s\S]*mcp__revo-flow__plan/)
   expect(w.sent.map(x => x.text)).toEqual(['ajoute un code promo dans le panier avec validation côté API'])
 
@@ -359,39 +359,39 @@ test('/revo-flow : le panneau attend le plan, puis plan, répartition et exécut
   const bad = await $.tool.call({ tool: 'mcp__revo-flow__plan', titre: 'x', agents: [{ nom: 'A', modele: 'gpt', effort: 'low', taches: ['t'] }] } as never)
   expect(JSON.stringify(bad)).toMatch(/modele doit être haiku, sonnet ou opus/)
   const ok = await $.tool.call({ tool: 'mcp__revo-flow__plan', ...PLAN } as never)
-  expect(JSON.stringify(ok)).toMatch(/« Front panier » \(general-purpose, Sonnet 5\.5\), « API promo »/)
+  expect(JSON.stringify(ok)).toMatch(/« Front panier » \(general-purpose, Sonnet 5\.6\), « API promo »/)
   // Le modèle vient d'écrire le plan : ses tâches ne lui sont pas renvoyées.
   expect(JSON.stringify(ok)).not.toMatch(/tâches/)
   pane = await drawn($, 'desktop', 'Pane')
-  expect(pane.alts).toMatch(/Front panier, Sonnet 5\.5, Sonnet · medium, En attente/)
+  expect(pane.alts).toMatch(/Front panier, Sonnet 5\.6, Sonnet · medium, En attente/)
 
   // 3. Les agents sont lancés : modèle imposé, tâches ajoutées au prompt.
   const front = await spawn($, 'Front panier')
   const api = await spawn($, 'API promo')
-  expect(front.model).toBe('claude-sonnet-5-5')
-  expect(api.model).toBe('claude-opus-5-5')
+  expect(front.model).toBe('claude-sonnet-5-6')
+  expect(api.model).toBe('claude-opus-5-6')
   expect(w.prompts[0]).toMatch(/Mission de Front panier[\s\S]*1\. Lire le panier\n2\. Ajouter le champ\n3\. Tester[\s\S]*mcp__revo-flow__step/)
 
   // L'effort choisi pour chaque sous-agent est appliqué à ses requêtes ; l'orchestrateur garde le sien.
   const step = async (agentId: string | undefined, model: string) => {
     for await (const _ of $.turn.step({ turnId: 't', index: 0, model, effort: 'high', messageCount: 1, ...(agentId ? { agentId } : {}) })) void _
   }
-  await step('a-front', 'claude-sonnet-5-5')
-  await step('a-api', 'claude-opus-5-5')
-  await step(undefined, 'claude-opus-5-5')
-  expect(sentSteps).toEqual(['a-front:claude-sonnet-5-5:medium', 'a-api:claude-opus-5-5:high', 'main:claude-opus-5-5:high'])
+  await step('a-front', 'claude-sonnet-5-6')
+  await step('a-api', 'claude-opus-5-6')
+  await step(undefined, 'claude-opus-5-6')
+  expect(sentSteps).toEqual(['a-front:claude-sonnet-5-6:medium', 'a-api:claude-opus-5-6:high', 'main:claude-opus-5-6:high'])
 
   // 4. Chaque agent a SA barre : 1/3 pour le front, 1/7 pour l'API, avec le titre de la tâche en cours.
   await $.tool.call({ tool: 'mcp__revo-flow__step', agentId: 'a-api', tache: 1, statut: 'en_cours' } as never)
   await $.tool.call({ tool: 'mcp__revo-flow__step', agentId: 'a-front', tache: 2, statut: 'en_cours' } as never)
   pane = await drawn($, 'desktop', 'Pane')
-  expect(pane.alts).toMatch(/Orchestrateur, Opus 5\.5/)
+  expect(pane.alts).toMatch(/Orchestrateur, Opus 5\.6/)
   expect(pane.alts).toMatch(/Session : /)
   expect(pane.alts).toMatch(/Semaine : /)
   expect(pane.alts).not.toMatch(/Aujourd'hui/)
-  expect(pane.alts).toMatch(/Front panier, Sonnet 5\.5, Sonnet · medium, Actif/)
+  expect(pane.alts).toMatch(/Front panier, Sonnet 5\.6, Sonnet · medium, Actif/)
   expect(pane.alts).toMatch(/Front panier : tâche 2\/3, Ajouter le champ/)
-  expect(pane.alts).toMatch(/API promo, Opus 5\.5, Opus · high, Actif/)
+  expect(pane.alts).toMatch(/API promo, Opus 5\.6, Opus · high, Actif/)
   expect(pane.alts).toMatch(/API promo : tâche 1\/7, Lire le schéma/)
   const term = await drawn($, 'terminal', 'Pane')
   expect(term.text).toMatch(/Front panier[\s\S]*2\/3/)
@@ -403,7 +403,7 @@ test('/revo-flow : le panneau attend le plan, puis plan, répartition et exécut
   // 5. Un agent en arrière-plan finit un tour mais tourne encore : il reste Actif.
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 'f', reason: 'answer', agentId: 'a-front' } as never)
   pane = await drawn($, 'desktop', 'Pane')
-  expect(pane.alts).toMatch(/Front panier, Sonnet 5\.5, Sonnet · medium, Actif/)
+  expect(pane.alts).toMatch(/Front panier, Sonnet 5\.6, Sonnet · medium, Actif/)
   expect(pane.alts).toMatch(/Front panier : tâche 2\/3/)
 
   // Claude Code le dit fini : il passe Terminé (vu par la vérification périodique), 3/3.
@@ -411,7 +411,7 @@ test('/revo-flow : le panneau attend le plan, puis plan, répartition et exécut
   await w.clock.advance(3000)
   await w.clock.settle()
   pane = await drawn($, 'desktop', 'Pane')
-  expect(pane.alts).toMatch(/Front panier, Sonnet 5\.5, Sonnet · medium, Terminé/)
+  expect(pane.alts).toMatch(/Front panier, Sonnet 5\.6, Sonnet · medium, Terminé/)
   expect(pane.alts).toMatch(/Front panier : tâche 3\/3/)
   // Le terminé descend en bas ; l'actif remonte juste sous l'orchestrateur.
   const order = pane.alts.split('\n').filter(l => /^(Orchestrateur|Front panier|API promo), /.test(l)).map(l => l.split(',')[0])
@@ -434,13 +434,13 @@ test('un Agent hors plan n’est pas suivi ; un agent interrompu est en échec',
   const stray = await spawn($, 'Quelque chose')
   expect(stray.model).toBe('inherit')
   const r = await spawn($, 'Front panier')
-  expect(r.model).toBe('claude-sonnet-5-5')
+  expect(r.model).toBe('claude-sonnet-5-6')
   await $.tool.call({ tool: 'mcp__revo-flow__step', agentId: r.agentId, tache: 1, statut: 'fait' } as never)
   w.status[r.agentId!] = 'killed'
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 'q', reason: 'aborted', agentId: r.agentId } as never)
   const pane = await drawn($, 'desktop', 'Pane')
-  expect(pane.alts).toMatch(/Front panier, Sonnet 5\.5, Sonnet · medium, Échec/)
-  expect(pane.alts).toMatch(/API promo, Opus 5\.5, Opus · high, En attente/)
+  expect(pane.alts).toMatch(/Front panier, Sonnet 5\.6, Sonnet · medium, Échec/)
+  expect(pane.alts).toMatch(/API promo, Opus 5\.6, Opus · high, En attente/)
 })
 
 test('/revo-flow stop retire la barre ; /revo-flow sans flow le dit', async ($, on) => {
@@ -487,10 +487,10 @@ test('plan validé (« Lancer ») : le dialogue décrit le plan, puis agent.spaw
   const ok = await $.tool.call({ tool: 'mcp__revo-flow__plan', ...PLAN } as never)
   expect(JSON.stringify(ok)).toMatch(/plan « Code promo panier » enregistré/)
   expect(w.asked.length).toBe(1)
-  expect(w.asked[0]!).toMatch(/Front panier — Sonnet 5\.5, effort medium, 3 tâches/)
+  expect(w.asked[0]!).toMatch(/Front panier — Sonnet 5\.6, effort medium, 3 tâches/)
   const r = await spawn($, 'Front panier')
   expect(r.deny).toBeUndefined()
-  expect(r.model).toBe('claude-sonnet-5-5')
+  expect(r.model).toBe('claude-sonnet-5-6')
 })
 
 test('dialogue de validation : le plan en markdown est en aperçu sur « Lancer » et « Annuler »', async ($, on) => {
@@ -502,7 +502,7 @@ test('dialogue de validation : le plan en markdown est en aperçu sur « Lancer 
   expect(q.options.map(o => o.label)).toEqual(['Lancer', 'Annuler'])
   for (const o of q.options) {
     expect(o.preview).toMatch(/^# Code promo panier\n/)
-    expect(o.preview).toMatch(/## 1\. Front panier\n\nSonnet 5\.5 · effort medium · general-purpose/)
+    expect(o.preview).toMatch(/## 1\. Front panier\n\nSonnet 5\.6 · effort medium · general-purpose/)
     expect(o.preview).toMatch(/## 2\. API promo/)
     expect(o.preview).toMatch(/2\. Ajouter le champ `codage`/)
   }
@@ -518,7 +518,7 @@ for (const forme of ['refus', 'erreur'] as const) {
     expect(w.asked.length).toBe(2)
     expect(w.asked[0]!).toMatch(/"preview"/)
     expect(w.asked[1]!).not.toMatch(/"preview"/)
-    expect((await spawn($, 'Front panier')).model).toBe('claude-sonnet-5-5')
+    expect((await spawn($, 'Front panier')).model).toBe('claude-sonnet-5-6')
   })
 }
 
@@ -585,7 +585,7 @@ test('plan en attente de validation : agent.spawn refusé tant que l’utilisate
   await planned
   const r = await spawn($, 'Front panier')
   expect(r.deny).toBeUndefined()
-  expect(r.model).toBe('claude-sonnet-5-5')
+  expect(r.model).toBe('claude-sonnet-5-6')
 })
 
 test('plan annulé : retour à la planification, aucun agent avant un nouveau plan', async ($, on) => {
@@ -603,7 +603,7 @@ test('validerPlan désactivé : le plan part sans dialogue', { options: { valide
   await launch($, w)
   await $.tool.call({ tool: 'mcp__revo-flow__plan', ...PLAN } as never)
   expect(w.asked.length).toBe(0)
-  expect((await spawn($, 'API promo')).model).toBe('claude-opus-5-5')
+  expect((await spawn($, 'API promo')).model).toBe('claude-opus-5-6')
 }, )
 
 // ── Dernier tour, conflits, arrêt, notifications ────────────────────────
@@ -615,7 +615,7 @@ test('lastTurn : alimenté par turn.step puis figé par turn.complete, affiché 
   })
   await launch($, w)
   await $.turn.start({ turnId: 't' } as never)
-  for await (const _ of $.turn.step({ turnId: 't', index: 0, model: 'claude-opus-5-5', effort: 'high', messageCount: 1 })) void _
+  for await (const _ of $.turn.step({ turnId: 't', index: 0, model: 'claude-opus-5-6', effort: 'high', messageCount: 1 })) void _
   let band = await drawn($, 'terminal', 'AbovePrompt')
   expect(band.text).toMatch(/Prompt en cours/)
   await $.turn.complete({
@@ -624,7 +624,7 @@ test('lastTurn : alimenté par turn.step puis figé par turn.complete, affiché 
     isAborted: false,
     turnId: 't',
     reason: 'answer',
-    usage: { model: 'claude-opus-5-5', input_tokens: 300, output_tokens: 80, cache_read_input_tokens: 2000, cache_creation_input_tokens: 0 },
+    usage: { model: 'claude-opus-5-6', input_tokens: 300, output_tokens: 80, cache_read_input_tokens: 2000, cache_creation_input_tokens: 0 },
   } as never)
   band = await drawn($, 'terminal', 'AbovePrompt')
   expect(band.text).toMatch(/Dernier prompt/)
@@ -727,7 +727,7 @@ test('attente : l’agent qui attend un autre n’est pas en échec, puis il est
 
   // (a) Carte « Attend « API promo » », ni échec ni notification ; la tâche suspendue repart en pending.
   const pane = await drawn($, 'desktop', 'Pane')
-  expect(pane.alts).toMatch(/Front panier, Sonnet 5\.5, Sonnet · medium, Attend « API promo »/)
+  expect(pane.alts).toMatch(/Front panier, Sonnet 5\.6, Sonnet · medium, Attend « API promo »/)
   expect(pane.alts).not.toMatch(/Front panier, .*Échec/)
   expect(w.notified.join('\n')).not.toMatch(/en échec/)
   expect(w.toasts.join('\n')).toMatch(/« Front panier » attend « API promo »/)
@@ -753,7 +753,7 @@ test('attente : l’agent qui attend un autre n’est pas en échec, puis il est
   expect(fp.waitingFor).toBeUndefined()
   // L'orchestrateur le relance : il retravaille, toujours 2e tentative.
   const again = await spawn($, 'Front panier')
-  expect(again.model).toBe('claude-sonnet-5-5')
+  expect(again.model).toBe('claude-sonnet-5-6')
   fp = agentIn(w, 'front-panier')
   expect(fp.status).toBe('running')
   expect(fp.attempts).toBe(2)
@@ -918,7 +918,7 @@ test('éclaireur : un Explore avant le plan part après accord, compté pour l�
   for await (const _ of $.turn.step({ turnId: 's', index: 0, model: 'claude-haiku-5-5', messageCount: 1, agentId: ok.agentId! })) void _
   const lead = w.states.lead as { costUsd: number; modelId: string }
   expect(lead.costUsd).toBeGreaterThan(0)
-  expect(lead.modelId).toBe('claude-opus-5-5')
+  expect(lead.modelId).toBe('claude-opus-5-6')
 })
 
 test('historique : chaque flow fini entre au journal, /revo-flow historique le résume par modèle', async ($, on) => {
@@ -932,8 +932,8 @@ test('historique : chaque flow fini entre au journal, /revo-flow historique le r
   const h = await run($, 'historique')
   expect(h).toMatch(/revo-flow · historique : 1 flow/)
   expect(h).toMatch(/Code promo panier \(ui-vel\) · .* · 2 agents · 1 en échec/)
-  expect(h).toMatch(/Sonnet 5\.5 : 1 agent, .* 0 % d’échecs/)
-  expect(h).toMatch(/Opus 5\.5 : 1 agent, .* 100 % d’échecs/)
+  expect(h).toMatch(/Sonnet 5\.6 : 1 agent, .* 0 % d’échecs/)
+  expect(h).toMatch(/Opus 5\.6 : 1 agent, .* 100 % d’échecs/)
 })
 
 test('suivi : redessin tant qu’un agent tourne, inactif signalé une fois après 3 min, ligne d’état du flow', async ($, on) => {
@@ -1643,8 +1643,8 @@ test('planQuestion : titre, une ligne par agent, question finale', () => {
   if (!('plan' in parsed)) throw new Error('plan invalide')
   const q = planQuestion(parsed.plan)
   expect(q.split('\n')[0]).toBe('Plan « Code promo panier » : 2 agents.')
-  expect(q).toMatch(/• Front panier — Sonnet 5\.5, effort medium, 3 tâches/)
-  expect(q).toMatch(/• API promo — Opus 5\.5, effort high, 7 tâches/)
+  expect(q).toMatch(/• Front panier — Sonnet 5\.6, effort medium, 3 tâches/)
+  expect(q).toMatch(/• API promo — Opus 5\.6, effort high, 7 tâches/)
   expect(q.endsWith('Lancer ce plan ?')).toBe(true)
 })
 
@@ -1678,7 +1678,7 @@ test('flowRecap : rôle d’orchestrateur, phase, et ce qui reste à chaque agen
   expect(r).toMatch(/orchestrateur/)
   expect(r).toMatch(/Code promo panier » — phase : agents au travail/)
   expect(r).toMatch(/Plan : Un champ code promo\./)
-  expect(r).toMatch(/« Front panier » \(Sonnet 5\.5, effort medium\) \[running\] — reste : Coder/)
+  expect(r).toMatch(/« Front panier » \(Sonnet 5\.6, effort medium\) \[running\] — reste : Coder/)
   expect(r).toMatch(/« API promo » .* plus rien à faire/)
   expect(flowRecap({ ...flow, agents: [], summary: '' })).toMatch(/Aucun agent prévu/)
 })
@@ -1988,7 +1988,7 @@ for (const os of OSES) {
     await launch($, w)
     await $.tool.call({ tool: 'mcp__revo-flow__plan', ...PLAN_V2 } as never)
     // La validation montre les critères et le coût du testeur et du vérificateur.
-    expect(w.asked[0]!).toMatch(/Testeur — Sonnet 5\.5, effort high, 2 tâches \(testeur\)/)
+    expect(w.asked[0]!).toMatch(/Testeur — Sonnet 5\.6, effort high, 2 tâches \(testeur\)/)
     expect(w.asked[0]!).toMatch(/Critères d'acceptation \(2\) :[\s\S]*C1 Un code promo expiré[\s\S]*C2 Le total/)
     expect(w.asked[0]!).toMatch(/Coût estimé : testeur ≈ .* à .* · vérificateur ≈ /)
     const tester = (await spawn($, 'Testeur')).agentId!
@@ -2067,7 +2067,7 @@ test('critères : parsePlan les numérote, refuse un critère vague ; planMarkdo
   const md = planMarkdown(ok.plan)
   expect(md).toMatch(/## Critères d'acceptation\n\n- \*\*C1\*\* Un code promo expiré affiche une erreur sous le champ\n- \*\*C2\*\* Le total/)
   expect(md).toMatch(/\*Coût estimé : testeur ≈/)
-  expect(planQuestion(ok.plan)).toMatch(/Vérificateur — Sonnet 5\.5, effort medium, 1 tâche \(vérificateur\)/)
+  expect(planQuestion(ok.plan)).toMatch(/Vérificateur — Sonnet 5\.6, effort medium, 1 tâche \(vérificateur\)/)
 })
 
 test('consignes v2 : la porte vérifie, testeur et vérificateur proposés avec des critères, revue d’un gros flow ; verif lancer pour chaque agent', () => {
@@ -2104,7 +2104,7 @@ test('historique : la colonne vérif (✓, ✗ accepté, observé, —)', () => 
     durationMs: 60_000,
     isStopped: false,
     files: 1,
-    lead: { modelId: 'claude-opus-5-5', costUsd: 0.1, tokens: 1000 },
+    lead: { modelId: 'claude-opus-5-6', costUsd: 0.1, tokens: 1000 },
     agents: [],
     ...(verif ? { verif } : {}),
   })
@@ -2159,10 +2159,10 @@ test('parsePlan : un type d’agent installé passe tel quel, « verifier » res
   if (!('plan' in parsed)) throw new Error(parsed.error)
   expect(parsed.plan.agents.map(a => a.subagentType)).toEqual(['savvy-flow:savvy-medium', 'revo-flow:verifier', 'revo-flow:verifier', 'general-purpose'])
   const q = planQuestion(parsed.plan)
-  expect(q).toMatch(/• Code — Sonnet 5\.5, effort medium, 1 tâche, savvy-flow:savvy-medium\n/)
-  expect(q).toMatch(/• Juge — Sonnet 5\.5, effort medium, 1 tâche \(vérificateur\)\n/)
+  expect(q).toMatch(/• Code — Sonnet 5\.6, effort medium, 1 tâche, savvy-flow:savvy-medium\n/)
+  expect(q).toMatch(/• Juge — Sonnet 5\.6, effort medium, 1 tâche \(vérificateur\)\n/)
   expect(q).toMatch(/• Front — Haiku 5\.5, effort low, 1 tâche\n/)
-  expect(planMarkdown(parsed.plan)).toMatch(/## 1\. Code\n\nSonnet 5\.5 · effort medium · savvy-flow:savvy-medium/)
+  expect(planMarkdown(parsed.plan)).toMatch(/## 1\. Code\n\nSonnet 5\.6 · effort medium · savvy-flow:savvy-medium/)
 })
 
 test('agents installés : le catalogue est injecté au lancement, le plan prend leur type, le lancement garde leur modèle et leur effort', async ($, on) => {
@@ -2197,7 +2197,7 @@ test('agents installés : le catalogue est injecté au lancement, le plan prend 
     ],
   }
   const ok = await $.tool.call({ tool: 'mcp__revo-flow__plan', ...plan } as never)
-  expect(JSON.stringify(ok)).toMatch(/« Front panier » \(revue-front, Sonnet 5\.5\), « API promo » \(doc-writer, Opus 5\.5\)/)
+  expect(JSON.stringify(ok)).toMatch(/« Front panier » \(revue-front, Sonnet 5\.6\), « API promo » \(doc-writer, Opus 5\.6\)/)
 
   // revue-front déclare son modèle : revo-flow n'en impose pas (celui de l'appel passe tel quel), type exact de la définition.
   const front = await $.agent.spawn({
@@ -2211,24 +2211,24 @@ test('agents installés : le catalogue est injecté au lancement, le plan prend 
   const api = await spawn($, 'API promo')
   expect(w.spawned).toEqual([
     { description: 'Front panier', subagentType: 'revue-front', model: 'claude-fable-5' },
-    { description: 'API promo', subagentType: 'doc-writer', model: 'claude-opus-5-5' },
+    { description: 'API promo', subagentType: 'doc-writer', model: 'claude-opus-5-6' },
   ])
   expect(front.model).toBe('claude-fable-5')
-  expect(api.model).toBe('claude-opus-5-5')
+  expect(api.model).toBe('claude-opus-5-6')
 
   // L'effort déclaré par revue-front n'est pas remplacé par celui du plan ; doc-writer reçoit celui du plan.
   for (const [agentId, model] of [
     ['a-front', 'claude-fable-5'],
-    ['a-api', 'claude-opus-5-5'],
+    ['a-api', 'claude-opus-5-6'],
   ] as const) {
     for await (const _ of $.turn.step({ turnId: 't', index: 0, model, effort: 'low', messageCount: 1, agentId })) void _
   }
-  expect(efforts).toEqual(['a-front:claude-fable-5:low', 'a-api:claude-opus-5-5:high'])
+  expect(efforts).toEqual(['a-front:claude-fable-5:low', 'a-api:claude-opus-5-6:high'])
 
   // Un modèle hors grille (fable) : ni prix ni plantage, le panneau l'affiche.
   const pane = await drawn($, 'desktop', 'Pane')
   expect(pane.alts).toMatch(/Front panier, Fable/)
-  expect(pane.alts).toMatch(/API promo, Opus 5\.5/)
+  expect(pane.alts).toMatch(/API promo, Opus 5\.6/)
 })
 
 test('agents installés désactivés : ni catalogue lu, ni consigne, type libre comme avant', { options: { agents: false } as never }, async ($, on) => {
@@ -2243,9 +2243,9 @@ test('agents installés désactivés : ni catalogue lu, ni consigne, type libre 
     ...PLAN,
     agents: [{ ...PLAN.agents[0]!, type: 'savvy-flow:savvy-medium' }],
   } as never)
-  expect(JSON.stringify(ok)).toMatch(/« Front panier » \(savvy-flow:savvy-medium, Sonnet 5\.5\)/)
+  expect(JSON.stringify(ok)).toMatch(/« Front panier » \(savvy-flow:savvy-medium, Sonnet 5\.6\)/)
   await spawn($, 'Front panier')
-  expect(w.spawned).toEqual([{ description: 'Front panier', subagentType: 'general-purpose', model: 'claude-sonnet-5-5' }])
+  expect(w.spawned).toEqual([{ description: 'Front panier', subagentType: 'general-purpose', model: 'claude-sonnet-5-6' }])
 })
 
 test('sans agent installé : aucun bloc de catalogue, consigne inchangée', async ($, on) => {
@@ -2311,7 +2311,7 @@ const midSnapshot = (project = 'ui-vel'): FlowSnapshot => ({
       snapAgent('doc', 'Doc', 'waiting', [task('Documenter', 'pending')]),
     ],
   },
-  lead: { modelId: 'claude-opus-5-5', tokens: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0 }, costUsd: 0.5 },
+  lead: { modelId: 'claude-opus-5-6', tokens: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0 }, costUsd: 0.5 },
   entries: [{ path: FILE, rel: 'components/Basket.vue', reason: 'Le champ code promo.', count: 1, at: NOW + 30_000, by: 'front-panier' }],
 })
 
@@ -2330,7 +2330,7 @@ for (const os of OSES) {
         ['Front panier', 'running', ['completed', 'in_progress', 'pending']],
         ['API promo', 'running', ['pending', 'pending', 'pending', 'pending', 'pending', 'pending', 'pending']],
       ])
-      expect(saved.lead.modelId).toBe('claude-opus-5-5')
+      expect(saved.lead.modelId).toBe('claude-opus-5-6')
       // Relu après un redémarrage : personne d'actif, les tâches faites restent faites.
       const back = resumedFlow(saved.flow)
       expect(back.agents.filter(a => a.status === 'running')).toEqual([])
@@ -2837,7 +2837,7 @@ test('C6 · apres : un agent lancé avant la fin d’un agent de son « apres »
   const w = world(on)
   await launch($, w)
   await $.tool.call({ tool: 'mcp__revo-flow__plan', ...PLAN_ORDRE } as never)
-  expect(w.asked[0]!).toMatch(/Front panier — Sonnet 5\.5, effort medium, 1 tâche, après « API promo »/)
+  expect(w.asked[0]!).toMatch(/Front panier — Sonnet 5\.6, effort medium, 1 tâche, après « API promo »/)
   // Lancé trop tôt : refusé, avec le nom de l'agent attendu ; il reste à lancer.
   const tot = await spawn($, 'Front panier')
   expect(tot.deny).toBe("revo-flow : « Front panier » passe après « API promo », qui n'a pas fini. Lance-le quand « API promo » aura rendu son rapport.")
@@ -2854,7 +2854,7 @@ test('C6 · apres : un agent lancé avant la fin d’un agent de son « apres »
   const snap = readSnapshot(w.store[snapshots(w)[0]!])!
   expect(snap.flow.agents.find(a => a.key === 'front-panier')).toMatchObject({ after: ['api-promo'], files: ['components/**'] })
   expect(resumedFlow(snap.flow).agents.find(a => a.key === 'front-panier')).toMatchObject({ after: ['api-promo'], files: ['components/**'] })
-  expect(flowRecap(w.states.flow as Flow)).toMatch(/« Front panier » \(Sonnet 5\.5, effort medium\) \[waiting\] après « API promo » · fichiers : components\/\*\*/)
+  expect(flowRecap(w.states.flow as Flow)).toMatch(/« Front panier » \(Sonnet 5\.6, effort medium\) \[waiting\] après « API promo » · fichiers : components\/\*\*/)
   // « API promo » a fini : l'orchestrateur est prévenu, une seule fois, de lancer « Front panier ».
   await endTurn($, w, api, 'completed')
   expect(w.sent.filter(x => /revo-flow : « API promo » a fini : lance maintenant « Front panier » avec l’outil Agent/.test(x.text))).toHaveLength(1)
@@ -2890,7 +2890,7 @@ const stepUsage = (on: On) =>
 
 /** Une requête de l'orchestrateur sur Opus : 0,0017 $ comptés au flow. */
 const leadStep = async ($: Engine, w: ReturnType<typeof world>) => {
-  for await (const _ of $.turn.step({ turnId: 'lead-1', index: 0, model: 'claude-opus-5-5', messageCount: 1 } as never)) void _
+  for await (const _ of $.turn.step({ turnId: 'lead-1', index: 0, model: 'claude-opus-5-6', messageCount: 1 } as never)) void _
   await w.clock.settle()
 }
 

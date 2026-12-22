@@ -74,7 +74,7 @@ function world(on: On, os: Os) {
     return { value: undefined } as never
   })
   on('fs.exists', (_$, e) => ({ value: diskKey(e.path) in disk }) as never)
-  on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('session.model', () => ({ value: 'claude-opus-5-6' }))
   on('session.usage', () => ({ value: { rateLimits: [], context: { window: 200000 } } }) as never)
   on('session.messages', () => ({ value: [] }) as never)
   on('session.surfaces', () => ({ value: ['terminal'] }) as never)

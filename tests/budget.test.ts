@@ -73,10 +73,10 @@ test('revue de la PR #6 · estimate : un orchestrateur compté à 0 ne tire pas 
   const zeros = Array.from({ length: 10 }, (_, i) => mene(`z${i}`, 'claude-fable-5-2', 0))
   proche(estimate(p, zeros, 'claude-fable-5-2').usd, DEFAUT_LEAD_USD * 2)
   // Des flows menés par Opus ne disent rien d'un orchestrateur Fable ; un flow mené par Fable au vrai tarif, si.
-  const opus = [mene('o1', 'claude-opus-5-5', 1), mene('o2', 'claude-opus-5-5', 3)]
+  const opus = [mene('o1', 'claude-opus-5-6', 1), mene('o2', 'claude-opus-5-6', 3)]
   proche(estimate(p, [...zeros, ...opus], 'claude-fable-5-2').usd, DEFAUT_LEAD_USD * 2)
   proche(estimate(p, [...zeros, ...opus, mene('f', 'claude-mythos-5-2', 6)], 'claude-fable-5-2').usd, 6)
-  proche(estimate(p, [...zeros, ...opus], 'claude-opus-5-5').usd, 2)
+  proche(estimate(p, [...zeros, ...opus], 'claude-opus-5-6').usd, 2)
   // Sans modèle de session : tous les orchestrateurs au coût connu comptent, les zéros toujours pas.
   proche(estimate(p, [...zeros, ...opus]).usd, 2)
 })

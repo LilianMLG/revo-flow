@@ -255,15 +255,15 @@ describe('les textes', () => {
   test('sans apres ni fichiers, dispatchText, planQuestion et planMarkdown sont ceux d’avant', () => {
     expect(dispatchText(sans)).toBe(
       [
-        'revo-flow : plan « Un plan » enregistré, 2 sous-agents : « Front panier » (general-purpose, Sonnet 5.5), « API promo » (general-purpose, Opus 5.5).',
+        'revo-flow : plan « Un plan » enregistré, 2 sous-agents : « Front panier » (general-purpose, Sonnet 5.6), « API promo » (general-purpose, Opus 5.6).',
         "Lance-les maintenant avec l'outil Agent (description = le nom exact entre guillemets). Un agent dont la description ne reprend pas un de ces noms n'est pas suivi.",
       ].join('\n'),
     )
     expect(planQuestion(sans)).toBe(
-      ['Plan « Un plan » : 2 agents.', '• Front panier — Sonnet 5.5, effort medium, 1 tâche', '• API promo — Opus 5.5, effort high, 1 tâche', 'Lancer ce plan ?'].join('\n'),
+      ['Plan « Un plan » : 2 agents.', '• Front panier — Sonnet 5.6, effort medium, 1 tâche', '• API promo — Opus 5.6, effort high, 1 tâche', 'Lancer ce plan ?'].join('\n'),
     )
     expect(planMarkdown(sans)).not.toMatch(/après|Fichiers/)
-    expect(planMarkdown(sans)).toMatch(/## 1\. Front panier\n\nSonnet 5\.5 · effort medium · general-purpose\n\n/)
+    expect(planMarkdown(sans)).toMatch(/## 1\. Front panier\n\nSonnet 5\.6 · effort medium · general-purpose\n\n/)
   })
 
   test('un vérificateur passe après les autres : dispatchText ne fait lancer que la première vague (revue de la PR #5)', () => {
@@ -299,10 +299,10 @@ describe('les textes', () => {
   })
 
   test('planQuestion et planMarkdown : après « x » et les fichiers déclarés', () => {
-    expect(planQuestion(avec)).toMatch(/• integration — Sonnet 5\.5, effort medium, 1 tâche, après « porte » et « plan »\n/)
-    expect(planQuestion(avec)).toMatch(/• porte — Sonnet 5\.5, effort medium, 1 tâche\n/)
+    expect(planQuestion(avec)).toMatch(/• integration — Sonnet 5\.6, effort medium, 1 tâche, après « porte » et « plan »\n/)
+    expect(planQuestion(avec)).toMatch(/• porte — Sonnet 5\.6, effort medium, 1 tâche\n/)
     const md = planMarkdown(avec)
-    expect(md).toMatch(/## 3\. integration\n\nSonnet 5\.5 · effort medium · general-purpose · après « porte » et « plan »\n\nFichiers : `hooks\/register\.tsx`\n/)
+    expect(md).toMatch(/## 3\. integration\n\nSonnet 5\.6 · effort medium · general-purpose · après « porte » et « plan »\n\nFichiers : `hooks\/register\.tsx`\n/)
     expect(md).toMatch(/Fichiers : `hooks\/lib\.ts`, `tests\/plan\.test\.ts`/)
   })
 
@@ -315,10 +315,10 @@ describe('les textes', () => {
 
   test('flowRecap : « après » sur la ligne d’un agent pas encore lancé, plus une fois lancé', () => {
     const agents = avec.agents.map(a => live(a))
-    expect(flowRecap(flowOf(agents))).toMatch(/- « integration » \(Sonnet 5\.5, effort medium\) \[waiting\] après « porte » et « plan » · fichiers : hooks\/register\.tsx — /)
+    expect(flowRecap(flowOf(agents))).toMatch(/- « integration » \(Sonnet 5\.6, effort medium\) \[waiting\] après « porte » et « plan » · fichiers : hooks\/register\.tsx — /)
     // Les fichiers déclarés restent sur la ligne jusqu'à la fin de l'agent.
     agents[0]!.status = 'done'
-    expect(flowRecap(flowOf(agents))).toMatch(/- « porte » \(Sonnet 5\.5, effort medium\) \[done\] — /)
+    expect(flowRecap(flowOf(agents))).toMatch(/- « porte » \(Sonnet 5\.6, effort medium\) \[done\] — /)
     agents[2]!.agentId = 'x'
     agents[2]!.status = 'running'
     expect(flowRecap(flowOf(agents))).not.toMatch(/\[running\] après/)
@@ -341,20 +341,24 @@ describe('coût par modèle', () => {
 
   test('priceKey : Fable et Mythos ont leur tarif ; haiku, sonnet, opus le leur ; un modèle inconnu, aucun', () => {
     expect(['claude-fable-5-2', 'claude-mythos-5-2', 'Claude-Fable-5-2[1m]'].map(priceKey)).toEqual(['fable', 'fable', 'fable'])
-    expect(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'].map(priceKey)).toEqual(['opus', 'sonnet', 'haiku'])
+    expect(['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5'].map(priceKey)).toEqual(['opus', 'sonnet', 'haiku'])
     expect(priceKey('gpt-x')).toBeUndefined()
   })
 
   test('costUsd : un orchestrateur sur Fable n’est plus compté à 0 (8 $ entrée, 40 $ sortie, 0,20 $ lecture, 10 $ écriture par million)', () => {
     proche(costUsd('claude-fable-5-2', million), 8 + 40 + 0.2 + 10)
+    proche(costUsd('claude-opus-5-6', million), 4 + 20 + 0.2 + 5)
+    // Sonnet 5.6 : lecture de cache à 0,10 $.
+    proche(costUsd('claude-sonnet-5-6', million), 2 + 10 + 0.1 + 2.5)
+    // Les 5.5, encore servis, ont les mêmes prix.
     proche(costUsd('claude-opus-5-5', million), 4 + 20 + 0.2 + 5)
-    // Sonnet 5.5 : lecture de cache à 0,10 $.
     proche(costUsd('claude-sonnet-5-5', million), 2 + 10 + 0.1 + 2.5)
     expect(costUsd('modele-inconnu', million)).toBe(0)
   })
 
   test('revue de la PR #6 · un Sonnet d’avant le 5.5 garde sa lecture de cache à 0,20 $ ; Mythos a son libellé', () => {
-    expect(['claude-sonnet-5', 'claude-sonnet-4-6'].map(priceKey)).toEqual(['sonnetAncien', 'sonnetAncien'])
+    expect(['claude-sonnet-5', 'claude-sonnet-4-6', 'claude-sonnet-4-20250514'].map(priceKey)).toEqual(['sonnetAncien', 'sonnetAncien', 'sonnetAncien'])
+    expect(['claude-sonnet-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-6[1m]', 'claude-sonnet-6'].map(priceKey)).toEqual(['sonnet', 'sonnet', 'sonnet', 'sonnet'])
     proche(costUsd('claude-sonnet-5', million), 2 + 10 + 0.2 + 2.5)
     expect(modelLabel('claude-mythos-5-2')).toBe('Mythos 5.2')
     expect(modelLabel('claude-fable-5-2')).toBe('Fable 5.2')

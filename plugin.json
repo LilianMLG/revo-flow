@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
   "name": "revo-flow",
   "displayName": "revo-flow",
-  "version": "3.19.0",
+  "version": "3.20.0",
   "description": "Portable part of revo-flow for Agent Plugins 1.1 hosts (Codex, Antigravity, Copilot, Kiro…): at session start, reminds the agent of the project's own lint, type and test commands to run before calling work done. The full flow (plan, sub-agents, verification gate, pull request) runs in Claude Code.",
   "author": { "name": "Lilian Malinge" },
   "homepage": "https://github.com/LilianMLG/revo-flow",

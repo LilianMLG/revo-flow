@@ -33,7 +33,7 @@ const ANCIEN = `# Rapport : Fin de trajet hors réseau (#694)
 
 ### codeur-694
 
-Opus 5.5 · effort high · general-purpose · done
+Opus 5.6 · effort high · general-purpose · done
 
 1. ✓ Lire _finishTrip \`analyse\`
 
