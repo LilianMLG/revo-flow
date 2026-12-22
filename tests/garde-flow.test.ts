@@ -52,7 +52,7 @@ function world(on: On, os: Os = WINDOWS, store: Record<string, unknown> = {}, in
   })
   on('fs.stat', () => ({ value: { realPath: rootOf(os), kind: 'directory' } }) as never)
   on('fs.list', () => ({ value: [] }) as never)
-  on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('session.model', () => ({ value: 'claude-opus-5-6' }))
   on('session.usage', () => ({ value: { rateLimits: [], context: { window: 200000 } } }) as never)
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   // infoOk à false : $.session.info échoue, la garde doit alors laisser passer (hooks enregistrés avant toute action sur $).

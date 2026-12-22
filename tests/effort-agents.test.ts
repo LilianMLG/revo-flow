@@ -21,9 +21,9 @@ test('ecartsAgent : conforme au plan', () => {
 })
 
 test('ecartsAgent : écart de modèle (famille) et d’effort', () => {
-  expect(ecartsAgent(plan({ modele: 'claude-sonnet-5-5', effort: 'high' }))).toEqual({ modele: true, effort: false })
+  expect(ecartsAgent(plan({ modele: 'claude-sonnet-5-6', effort: 'high' }))).toEqual({ modele: true, effort: false })
   expect(ecartsAgent(plan({ modele: 'claude-opus-5', effort: 'medium' }))).toEqual({ modele: false, effort: true })
-  expect(ecartAgentText(plan({ modele: 'claude-sonnet-5-5', effort: 'medium' }))).toBe('prévu Opus 5.5 high, observé Sonnet 5.5 medium')
+  expect(ecartAgentText(plan({ modele: 'claude-sonnet-5-6', effort: 'medium' }))).toBe('prévu Opus 5.6 high, observé Sonnet 5.6 medium')
 })
 
 test('ecartsAgent : effort propre ou absent n’est pas un écart', () => {

@@ -87,7 +87,7 @@ function world(on: On, os: Os = WINDOWS) {
   // Les dossiers listés (fs.list), par clé diskKey : vides sauf ceux que le test remplit (agents installés).
   const lists: Record<string, { name: string; kind: string }[]> = {}
   on('fs.list', (_$, e) => ({ value: lists[diskKey(e.path)] ?? [] }) as never)
-  on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('session.model', () => ({ value: 'claude-opus-5-6' }))
   on('session.usage', () => ({ value: { rateLimits: [], context: { window: 200000 } } }) as never)
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   // Ce que le mod écrit dans son état partagé, dernière valeur par clé (la suite de la chaîne le garde).
@@ -283,7 +283,7 @@ const FLOW: Flow = {
     { key: 'api-promo', name: 'API promo', role: '', subagentType: 'general-purpose', model: 'opus', effort: 'high', why: '', status: 'done', tasks: [task('Ajouter la mutation')], costUsd: 1.1, tokens: { input: 2000, output: 800, cacheRead: 0, cacheWrite: 0 }, attempts: 2 },
   ],
 } as never
-const LEAD: Lead = { modelId: 'claude-opus-5-5', costUsd: 0.3, tokens: { input: 500, output: 200, cacheRead: 0, cacheWrite: 0 } } as never
+const LEAD: Lead = { modelId: 'claude-opus-5-6', costUsd: 0.3, tokens: { input: 500, output: 200, cacheRead: 0, cacheWrite: 0 } } as never
 const ENTRIES: Entry[] = [
   { path: '/r/Basket.vue', rel: 'components/Basket.vue', reason: 'champ code promo', count: 2, at: NOW, by: 'front-panier' },
   { path: '/r/promo.ts', rel: 'api/promo.ts', reason: 'mutation', count: 1, at: NOW, by: 'api-promo', conflict: ['front-panier'] },
@@ -334,7 +334,7 @@ test('rapportMarkdown : rapport complet, les six sections', () => {
   expect(md).toContain('| API promo | 14 | 2 |')
   expect(md).toMatch(/^# Rapport : Code promo panier\n/)
   expect(md).toContain('**Demande** : ajoute un code promo dans le panier')
-  expect(md).toContain('Sonnet 5.5 · effort medium')
+  expect(md).toContain('Sonnet 5.6 · effort medium')
   expect(md).toContain('2/3 tâches faites')
   expect(md).toContain('1. ✓ Ajouter le champ')
   expect(md).toContain('2. ○ Tester')
@@ -367,10 +367,10 @@ test('rapportMarkdown : rapport complet, les six sections', () => {
 test('rapportMarkdown : l’écart entre prévu et observé d’un agent est marqué', () => {
   const [front, api] = FLOW.agents
   const observe = (observe: FlowAgent['observe']) => rapportMarkdown({ ...BASE, flow: { ...FLOW, agents: [{ ...front!, observe }, api!] } })
-  expect(observe({ modele: 'claude-opus-5-5', effort: 'high' })).toContain('⚠ écart : prévu Sonnet 5.5 medium, observé Opus 5.5 high')
-  expect(observe({ modele: 'claude-sonnet-5-5', effort: 'medium' })).not.toContain('⚠ écart')
-  expect(observe({ modele: 'claude-sonnet-5-5', effort: 'medium' })).toContain('observé : Sonnet 5.5 medium')
-  expect(observe({ modele: 'claude-sonnet-5-5', effort: 'low', propre: true })).toContain('observé : Sonnet 5.5 low (effort propre)')
+  expect(observe({ modele: 'claude-opus-5-6', effort: 'high' })).toContain('⚠ écart : prévu Sonnet 5.6 medium, observé Opus 5.6 high')
+  expect(observe({ modele: 'claude-sonnet-5-6', effort: 'medium' })).not.toContain('⚠ écart')
+  expect(observe({ modele: 'claude-sonnet-5-6', effort: 'medium' })).toContain('observé : Sonnet 5.6 medium')
+  expect(observe({ modele: 'claude-sonnet-5-6', effort: 'low', propre: true })).toContain('observé : Sonnet 5.6 low (effort propre)')
   expect(rapportMarkdown(BASE)).not.toContain('⚠ écart')
 })
 

@@ -69,7 +69,7 @@ describe('les textes du mode léger', () => {
 
   test('rapport : un flow léger sans revue le dit, sans compter l’absence de revue comme non vérifiée', () => {
     const flow = { id: 'f', title: 'Petit correctif', summary: '', project: 'p', branch: 'b', phase: 'done', startedAt: 0, agents: [] } as unknown as Flow
-    const lead = { modelId: 'claude-opus-5-5', tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, costUsd: 0 } as unknown as Lead
+    const lead = { modelId: 'claude-opus-5-6', tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, costUsd: 0 } as unknown as Lead
     const leger = rapportMarkdown({ flow: { ...flow, leger: true }, lead, entries: [] })
     expect(leger).toContain(`## Architecture\n\n${LEGER_RAPPORT}`)
     expect(leger).not.toMatch(/pas de revue d'architecture/)

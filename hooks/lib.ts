@@ -21,14 +21,14 @@ export const VERIFIER_TYPE = `${PLUGIN}:verifier`
 
 export const MODELS = {
   haiku: { id: 'claude-haiku-5-5', label: 'Haiku 5.5' },
-  sonnet: { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
-  opus: { id: 'claude-opus-5-5', label: 'Opus 5.5' },
+  sonnet: { id: 'claude-sonnet-5-6', label: 'Sonnet 5.6' },
+  opus: { id: 'claude-opus-5-6', label: 'Opus 5.6' },
 } as const
 
 export const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh']
 export const KINDS: readonly TaskKind[] = ['analyse', 'codage', 'test', 'review', 'doc', 'deploy']
 
-/** « claude-sonnet-5-5 » → « Sonnet 5.5 » ; un identifiant inconnu est rendu tel quel. */
+/** « claude-sonnet-5-6 » → « Sonnet 5.6 » ; un identifiant inconnu est rendu tel quel. */
 export function modelLabel(id: string): string {
   const m = /(haiku|sonnet|opus|fable|mythos)[-_ ]?(\d+)?[-_.](\d+)/i.exec(id)
   if (!m) return id.replace(/^claude-/, '')
@@ -923,10 +923,10 @@ export function usagePercents(
 }
 
 /**
- * Dollars par million de tokens : entrée, sortie, lecture de cache, écriture de cache (1,25 × l'entrée). Tarifs de l'API au 2026-11-03.
+ * Dollars par million de tokens : entrée, sortie, lecture de cache, écriture de cache (1,25 × l'entrée). Tarifs de l'API au 2026-12-22.
  * fable : Claude Fable 5.2 et Mythos 5.2 (8 $ / 40 $) ; les Fable 5 et 5.1, plus chers (10 $ / 50 $), sont comptés à ce tarif-ci. Sa
- * lecture de cache est bien à 0,20 $, comme celle d'Opus 5.5 : c'est le prix publié, pas une copie de la ligne du dessus.
- * sonnet : Sonnet 5.5, dont la lecture de cache est passée à 0,10 $ ; sonnetAncien : les Sonnet d'avant, restés à 0,20 $.
+ * lecture de cache est bien à 0,20 $, comme celle d'Opus 5.5 et 5.6 (mêmes prix) : c'est le prix publié, pas une copie de la ligne du dessus.
+ * sonnet : Sonnet 5.5 et suivants (5.6 : mêmes prix), dont la lecture de cache est passée à 0,10 $ ; sonnetAncien : les Sonnet d'avant, restés à 0,20 $.
  */
 export const PRICES = {
   haiku: { input: 0.1, output: 0.5, read: 0.01, write: 0.125 },
@@ -939,6 +939,15 @@ export const PRICES = {
 export type PriceKey = keyof typeof PRICES
 
 /**
+ * Un Sonnet 5.5 ou plus récent (5.6, 6…), à la lecture de cache à 0,10 $ ; ceux d'avant gardent l'ancienne. La version mineure a deux
+ * chiffres au plus : « claude-sonnet-4-20250514 » porte une date.
+ */
+function sonnetRecent(id: string): boolean {
+  const v = /sonnet[-_ ]?(\d+)(?:[-_.](\d{1,2})(?!\d))?/.exec(id)
+  return v !== null && Number(v[1]) * 100 + Number(v[2] ?? 0) >= 505
+}
+
+/**
  * La ligne de tarif d'un modèle, ou rien pour un modèle inconnu. Plus large que modelKey (les modèles qu'un plan peut donner à un agent) :
  * l'orchestrateur tourne sur le modèle de la session, Fable ou Mythos compris, et sans tarif son coût comptait pour 0.
  */
@@ -946,8 +955,7 @@ export function priceKey(id: string): PriceKey | undefined {
   const l = id.toLowerCase()
   if (/fable|mythos/.test(l)) return 'fable'
   const key = modelKey(l)
-  // Un Sonnet qui n'est pas le 5.5 garde l'ancienne lecture de cache.
-  return key === 'sonnet' && !/sonnet[-_ ]?5[-_.]5/.test(l) ? 'sonnetAncien' : key
+  return key === 'sonnet' && !sonnetRecent(l) ? 'sonnetAncien' : key
 }
 
 export const EUR_PER_USD = 0.92

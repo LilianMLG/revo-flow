@@ -130,7 +130,7 @@ const files = (src: Record<string, string>, prefix = 'h'): SourceFile[] =>
   Object.entries(src).map(([p, text]) => ({ p, text, h: `${prefix}-${p}` }))
 
 const CTX = { commit: 'abc1234', branche: 'master', le: '2026-10-14T10:00:00.000Z' }
-const LEARN: LearnContext = { source: 'flow:1', modele: 'claude-opus-5-5', ...CTX }
+const LEARN: LearnContext = { source: 'flow:1', modele: 'claude-opus-5-6', ...CTX }
 
 const nuxt3 = (): Graph =>
   buildGraph({ cle: 'front/demo', racine: 'C:/Users/x/Documents/Front/demo', nom: 'demo', files: files(N3), pkgJson: NUXT3_PKG, ...CTX })
@@ -689,7 +689,7 @@ test('featureText : fiche fraîche complète (résumé, entrées, rôles, taille
   const f: Feature = g.features['complementary-products']!
   const t = featureText(g, f)
   expect(t).toContain('## Fiche complementary-products : Produits complémentaires et transports (confiance 0,90')
-  expect(t).toContain('Opus 5.5')
+  expect(t).toContain('Opus 5.6')
   expect(t).toContain('Entrées : /booking/offer')
   expect(t).toContain('- pages/booking/offer.vue · entree · ')
   expect(tokensOf(t)).toBeLessThanOrEqual(1500)

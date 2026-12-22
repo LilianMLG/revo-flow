@@ -62,7 +62,7 @@ function world(on: On, os: Os = WINDOWS, store: Record<string, unknown> = {}) {
   })
   on('fs.stat', () => ({ value: { realPath: rootOf(os), kind: 'directory' } }) as never)
   on('fs.list', () => ({ value: [] }) as never)
-  on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('session.model', () => ({ value: 'claude-opus-5-6' }))
   on('session.usage', () => ({ value: { rateLimits: [], context: { window: 200000 } } }) as never)
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   // Ce que le mod écrit dans son état partagé, dernière valeur par clé.
